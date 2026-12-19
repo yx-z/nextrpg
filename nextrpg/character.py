@@ -285,10 +285,12 @@ class Character:
         dt: float,
         can_stand: Callable[[Vec2], bool],
     ) -> bool:
-        """Walk in ``direction`` for ``dt`` seconds; returns True if moved.
+        """Walk in ``direction`` (8-way) for ``dt`` seconds; True if moved.
 
         Movement is sub-stepped (<= 8 px per check) to avoid tunnelling
-        through thin collision shapes at low frame rates.
+        through thin collision shapes at low frame rates. When a diagonal
+        step is blocked, each axis is tried on its own so the character
+        slides along walls instead of sticking to them.
         """
         self.direction = direction
         total = self.cfg.move_speed * dt
@@ -301,11 +303,24 @@ class Character:
         moved = False
         for _ in range(steps):
             candidate = self.pos + delta
-            if not can_stand(candidate):
-                break
-            self.pos = candidate
-            moved = True
-            self.walk_time += dt / steps
+            if can_stand(candidate):
+                self.pos = candidate
+                moved = True
+                self.walk_time += dt / steps
+                continue
+            if direction.is_diagonal:
+                slid = False
+                for axis_delta in (Vec2(delta.x, 0.0), Vec2(0.0, delta.y)):
+                    axis_candidate = self.pos + axis_delta
+                    if can_stand(axis_candidate):
+                        self.pos = axis_candidate
+                        moved = True
+                        slid = True
+                        self.walk_time += dt / steps
+                        break
+                if slid:
+                    continue
+            break
         self.moving = moved
         if not moved:
             self.walk_time = 0.0

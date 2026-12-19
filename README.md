@@ -170,6 +170,26 @@ MapMove(to_object="to_interior", from_object="from_exterior", to_map=interior_sc
 `from_object` is the trigger in the current map, `to_object` is the spawn point
 in the destination map.
 
+### Movement and facing
+
+Characters move and face in 8 directions (`Direction.UP_RIGHT`,
+`DOWN_LEFT`, ...) using the four movement keys:
+
+- Hold two axes (e.g. right + down) for diagonal movement. Diagonal
+  `Direction.delta` vectors are normalized to unit length, so diagonal walking
+  covers the same pixels per second as walking straight.
+- When one axis of a diagonal step is blocked, the character slides along the
+  wall on the free axis; blocked on both axes it stops.
+- `Direction.from_delta(dx, dy)` turns input signs into a direction (the most
+  recently pressed key decides each axis), and `Direction.towards(a, b)` snaps a
+  vector to the nearest of 8 sectors. `Direction.is_diagonal` is true for the
+  four diagonals; `opposite` covers all 8.
+- Confirm events test the full facing vector (projection onto `direction.delta`),
+  so an NPC diagonally in front can be talked to while facing it diagonally.
+- A 4-row RPG Maker character sheet maps diagonals to the horizontal row of
+  their left/right component (`Direction.row`: `DOWN_LEFT`/`UP_LEFT` use the
+  left row, `DOWN_RIGHT`/`UP_RIGHT` the right row).
+
 ## Configuration
 
 `Config` is immutable and passed once to `Game`. There is no ambient or global

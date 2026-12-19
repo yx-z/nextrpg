@@ -336,6 +336,67 @@ def test_player_movement_collision_and_stop(assets):
     assert scene.player.direction is Direction.UP
 
 
+def test_player_moves_diagonally_with_eight_way_keyboard_input(assets):
+    player_spec = assets["player"](Vec2(48, 36))
+    scene = MapSpec(tmx=assets["map_a_no_move"], player=player_spec).build()
+    world = make_world()
+    world.set_scene(scene)
+    start = scene.player.pos
+
+    world.dispatch(KeyDown(pygame.K_RIGHT))
+    world.dispatch(KeyDown(pygame.K_DOWN))
+    for _ in range(12):
+        world.tick(1 / 60)
+    pos = scene.player.pos
+    dx, dy = pos.x - start.x, pos.y - start.y
+    assert dx > 20 and dy > 20
+    # Equal components: diagonal movement is normalized to the walking speed.
+    assert abs(dx - dy) < 1e-6
+    # 200 px/s diagonally for 0.2 s = 40 px of travel.
+    assert abs((dx**2 + dy**2) ** 0.5 - 40.0) < 1e-6
+    assert scene.player.direction is Direction.DOWN_RIGHT
+
+    # Releasing one axis falls back to the cardinal direction.
+    world.dispatch(KeyUp(pygame.K_DOWN))
+    world.tick(1 / 60)
+    assert scene.player.direction is Direction.RIGHT
+    y = scene.player.pos.y
+    world.tick(1 / 60)
+    assert scene.player.pos.y == y
+    assert scene.player.direction is Direction.RIGHT
+    world.dispatch(KeyUp(pygame.K_RIGHT))
+
+
+def test_diagonal_facing_confirm_target(assets):
+    player_spec = assets["player"](Vec2(96, 116))
+    spec = MapSpec(
+        tmx=assets["map_a_no_move"],
+        player=player_spec,
+        npc=(
+            NpcSpec(
+                unique_name="Gale",
+                character_drawing=player_spec.character_drawing,
+                event=talk_story,
+            ),
+        ),
+    )
+    scene = spec.build()
+    world = make_world()
+    world.set_scene(scene)
+    world.tick(1 / 60)
+
+    # Gale sits north-east of this spot: facing up-right finds the NPC,
+    # facing down-left points away from it.
+    scene.player.pos = Vec2(66, 96)
+    scene.player.direction = Direction.UP_RIGHT
+    world.tick(1 / 60)
+    assert scene.focus_npc is not None
+    assert scene.focus_npc.unique_name == "Gale"
+    scene.player.direction = Direction.DOWN_LEFT
+    world.tick(1 / 60)
+    assert scene.focus_npc is None
+
+
 def test_confirm_event_runs_dialogue_and_dismisses(assets):
     player_spec = assets["player"](Vec2(96, 116))
     spec = MapSpec(

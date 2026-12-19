@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from math import hypot
+from math import atan2, hypot, pi, sqrt
 from typing import NamedTuple
 
 type Number = int | float
@@ -259,10 +259,21 @@ def place(point: Vec2, anchor: Anchor, size: Size) -> Rect:
 
 
 class Direction(Enum):
+    """8-way facing/movement direction (screen coordinates: +y is down).
+
+    Diagonal ``delta`` vectors are normalized so walking diagonally is exactly
+    as fast as walking straight. ``row`` maps to the 4-row RPG Maker sprite
+    sheet: diagonals use the horizontal row of their left/right component.
+    """
+
     DOWN = (1, 0, 0)
     LEFT = (0, -1, 1)
     RIGHT = (0, 1, 2)
     UP = (-1, 0, 3)
+    DOWN_LEFT = (1, -1, 1)
+    DOWN_RIGHT = (1, 1, 2)
+    UP_LEFT = (-1, -1, 1)
+    UP_RIGHT = (-1, 1, 2)
 
     def __init__(self, dy: int, dx: int, row: int) -> None:
         self._dy = dy
@@ -271,6 +282,10 @@ class Direction(Enum):
 
     @property
     def delta(self) -> Vec2:
+        """Unit movement vector; diagonals are normalized to length 1."""
+        if self._dx and self._dy:
+            inv = sqrt(0.5)
+            return Vec2(self._dx * inv, self._dy * inv)
         return Vec2(self._dx, self._dy)
 
     @property
@@ -283,21 +298,60 @@ class Direction(Enum):
         return self._dx != 0
 
     @property
+    def is_diagonal(self) -> bool:
+        return self._dx != 0 and self._dy != 0
+
+    @property
     def opposite(self) -> Direction:
         return {
             Direction.UP: Direction.DOWN,
             Direction.DOWN: Direction.UP,
             Direction.LEFT: Direction.RIGHT,
             Direction.RIGHT: Direction.LEFT,
+            Direction.UP_LEFT: Direction.DOWN_RIGHT,
+            Direction.DOWN_RIGHT: Direction.UP_LEFT,
+            Direction.UP_RIGHT: Direction.DOWN_LEFT,
+            Direction.DOWN_LEFT: Direction.UP_RIGHT,
         }[self]
 
     @classmethod
+    def from_delta(cls, dx: float, dy: float) -> Direction | None:
+        """Direction matching the signs of ``dx``/``dy`` (None if both 0)."""
+        sx = 0 if abs(dx) < 1e-9 else (1 if dx > 0 else -1)
+        sy = 0 if abs(dy) < 1e-9 else (1 if dy > 0 else -1)
+        return _DELTA_DIRECTIONS.get((sy, sx))
+
+    @classmethod
     def towards(cls, source: Vec2, target: Vec2) -> Direction:
-        """Dominant-axis direction that best faces ``target`` from ``source``."""
+        """Direction (one of 8) facing ``target`` from ``source``."""
         dx, dy = target.x - source.x, target.y - source.y
-        if abs(dx) >= abs(dy):
-            return cls.RIGHT if dx >= 0 else cls.LEFT
-        return cls.DOWN if dy >= 0 else cls.UP
+        if dx == 0 and dy == 0:
+            return cls.DOWN
+        sector = round(atan2(dy, dx) / (pi / 4)) % 8
+        return _DIRECTION_SECTORS[sector]
+
+
+_DIRECTION_SECTORS = (
+    Direction.RIGHT,
+    Direction.DOWN_RIGHT,
+    Direction.DOWN,
+    Direction.DOWN_LEFT,
+    Direction.LEFT,
+    Direction.UP_LEFT,
+    Direction.UP,
+    Direction.UP_RIGHT,
+)
+
+_DELTA_DIRECTIONS: dict[tuple[int, int], Direction] = {
+    (-1, 0): Direction.UP,
+    (-1, 1): Direction.UP_RIGHT,
+    (-1, -1): Direction.UP_LEFT,
+    (0, 1): Direction.RIGHT,
+    (0, -1): Direction.LEFT,
+    (1, 0): Direction.DOWN,
+    (1, 1): Direction.DOWN_RIGHT,
+    (1, -1): Direction.DOWN_LEFT,
+}
 
 
 @dataclass(frozen=True, slots=True)

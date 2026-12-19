@@ -953,7 +953,7 @@ class RpgMakerCharacterDrawing(CharacterDrawing):
         self.sheet = sheet if isinstance(sheet, Drawing) else Drawing(sheet)
         self.trim = trim or Padding()
         self._frame_duration = frame_duration
-        self._frames: dict[Direction, tuple[Drawing, ...]] = {}
+        self._frames: dict[int, tuple[Drawing, ...]] = {}
 
     @property
     def frame_duration(self) -> float:
@@ -964,14 +964,15 @@ class RpgMakerCharacterDrawing(CharacterDrawing):
         return CharacterConfig().frame_duration
 
     def frames(self, direction: Direction) -> tuple[Drawing, ...]:
-        if direction not in self._frames:
-            self._frames[direction] = self._build_frames(direction)
-        return self._frames[direction]
+        # Diagonal directions reuse the horizontal row of a 4-row sheet.
+        row = direction.row
+        if row not in self._frames:
+            self._frames[row] = self._build_frames(row)
+        return self._frames[row]
 
-    def _build_frames(self, direction: Direction) -> tuple[Drawing, ...]:
+    def _build_frames(self, row: int) -> tuple[Drawing, ...]:
         cell_w = self.sheet.width / 3
         cell_h = self.sheet.height / 4
-        row = direction.row
         result: list[Drawing] = []
         for index in self._WALK_CYCLE:
             cell = Rect(cell_w * index, cell_h * row, cell_w, cell_h)

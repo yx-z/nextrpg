@@ -106,6 +106,29 @@ def test_direction_vectors_and_rows():
     assert Direction.towards(Vec2(0, 0), Vec2(1, 10)) is Direction.DOWN
     assert Direction.towards(Vec2(0, 0), Vec2(-1, -10)) is Direction.UP
 
+    # 8-way facing: diagonal unit vectors keep the walking speed constant.
+    diagonal = Direction.DOWN_RIGHT.delta
+    assert diagonal.x > 0.707 and diagonal.y > 0.707
+    assert abs(diagonal.length - 1.0) < 1e-9
+    assert Direction.UP_LEFT.delta == Vec2(-diagonal.x, -diagonal.y)
+    assert Direction.DOWN.is_diagonal is False
+    assert Direction.UP_RIGHT.is_diagonal is True
+    # Diagonals reuse the horizontal row of a 4-row RPG Maker sheet.
+    assert Direction.DOWN_LEFT.row == Direction.LEFT.row
+    assert Direction.UP_RIGHT.row == Direction.RIGHT.row
+    assert Direction.UP_LEFT.opposite is Direction.DOWN_RIGHT
+    assert Direction.DOWN_LEFT.opposite is Direction.UP_RIGHT
+
+    assert Direction.from_delta(0, 0) is None
+    assert Direction.from_delta(1, -1) is Direction.UP_RIGHT
+    assert Direction.from_delta(-1, 1) is Direction.DOWN_LEFT
+    assert Direction.from_delta(0, -5) is Direction.UP
+
+    assert Direction.towards(Vec2(0, 0), Vec2(10, 9)) is Direction.DOWN_RIGHT
+    assert Direction.towards(Vec2(0, 0), Vec2(-10, -9)) is Direction.UP_LEFT
+    assert Direction.towards(Vec2(0, 0), Vec2(9, -10)) is Direction.UP_RIGHT
+    assert Direction.towards(Vec2(0, 0), Vec2(0, 0)) is Direction.DOWN
+
 
 def test_padding():
     p = Padding(top=1, right=2, bottom=3, left=4)

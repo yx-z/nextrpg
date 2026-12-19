@@ -118,6 +118,33 @@ def test_character_movement_substeps_and_blocking(assets):
     assert ch.walk_time == 0.0
 
 
+def test_character_moves_diagonally_and_slides_along_walls(assets):
+    spec = assets["player"](Vec2(0, 0))
+    ch = Character(
+        spec,
+        Vec2(0, 0),
+        spec.character_drawing,
+        config=CharacterConfig(move_speed=100),
+    )
+    # 100 px/s for 1 s diagonally = 100 px total, not 141 px.
+    assert ch.move(Direction.DOWN_RIGHT, 1.0, lambda p: True)
+    assert abs((ch.pos.x**2 + ch.pos.y**2) ** 0.5 - 100.0) < 1e-6
+    assert abs(ch.pos.x - ch.pos.y) < 1e-6
+    assert ch.direction is Direction.DOWN_RIGHT
+
+    # A diagonal step into a wall on the right slides down along it.
+    ch.pos = Vec2(0, 0)
+    assert ch.move(Direction.DOWN_RIGHT, 0.5, lambda p: p.x <= 1e-9)
+    assert ch.pos.x == 0
+    assert abs(ch.pos.y - 100 * 0.5 / (2**0.5)) < 1e-6
+    assert ch.moving
+    # Blocked on both axes stops completely.
+    ch.pos = Vec2(0, 0)
+    assert not ch.move(Direction.DOWN_RIGHT, 0.5, lambda p: False)
+    assert ch.pos == Vec2(0, 0)
+    assert not ch.moving and ch.walk_time == 0.0
+
+
 def test_character_face_and_current_frame(assets, tmp_path):
     sheet = Surface((144, 384), SRCALPHA)
     colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
@@ -143,6 +170,11 @@ def test_character_face_and_current_frame(assets, tmp_path):
     # Idle frame is walk column 1 of the row; different directions differ.
     ch.direction = Direction.UP
     assert ch.current_frame().surface.get_at((2, 2))[:3] == (255, 255, 0)
+    # Diagonals use the horizontal row of their left/right component.
+    ch.direction = Direction.DOWN_RIGHT
+    assert ch.current_frame().surface.get_at((2, 2))[:3] == (0, 0, 255)
+    ch.direction = Direction.UP_LEFT
+    assert ch.current_frame().surface.get_at((2, 2))[:3] == (0, 255, 0)
 
 
 def test_character_draw_respects_alpha_and_visibility(assets):

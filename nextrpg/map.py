@@ -587,20 +587,22 @@ class MapScene(Scene):
         keys = self.config.keys
         return _flatten_keys(keys.left, keys.right, keys.up, keys.down)
 
+    def _axis_intent(self, negative: Any, positive: Any) -> int:
+        """Most recently pressed key gives the sign along one axis."""
+        neg = _flatten_keys(negative)
+        pos = _flatten_keys(positive)
+        for code in reversed(self.pressed_keys):
+            if code in neg:
+                return -1
+            if code in pos:
+                return 1
+        return 0
+
     def _held_direction(self) -> Direction | None:
         keys = self.config.keys
-        mapping = [
-            (keys.left, Direction.LEFT),
-            (keys.right, Direction.RIGHT),
-            (keys.up, Direction.UP),
-            (keys.down, Direction.DOWN),
-        ]
-        for code in reversed(self.pressed_keys):
-            for binding, direction in mapping:
-                codes = binding if isinstance(binding, (tuple, list, set, frozenset)) else (binding,)
-                if code in codes:
-                    return direction
-        return None
+        dx = self._axis_intent(keys.left, keys.right)
+        dy = self._axis_intent(keys.up, keys.down)
+        return Direction.from_delta(dx, dy)
 
     # -- events ---------------------------------------------------------
     def _find_confirm_target(self) -> Character | None:
@@ -624,15 +626,11 @@ class MapScene(Scene):
             dy = npc.pos.y - player.pos.y
             lateral_tolerance = 34.0
             reach = 68.0
-            match direction:
-                case Direction.UP:
-                    forward, lateral = -dy, abs(dx)
-                case Direction.DOWN:
-                    forward, lateral = dy, abs(dx)
-                case Direction.LEFT:
-                    forward, lateral = -dx, abs(dy)
-                case Direction.RIGHT:
-                    forward, lateral = dx, abs(dy)
+            # Project the player->NPC vector onto the facing direction (unit
+            # vector, works for diagonals too) and its perpendicular.
+            step = direction.delta
+            forward = dx * step.x + dy * step.y
+            lateral = abs(dx * step.y - dy * step.x)
             if (
                 0 < forward <= reach
                 and lateral <= lateral_tolerance
