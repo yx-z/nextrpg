@@ -576,8 +576,7 @@ class MenuOverlay(Scene):
             parent_canvas.fill(world.config.window.background)
             self.parent_scene.draw(parent_canvas, world)
             if self.menu_config.blur:
-                factor = max(1, round(10 * canvas.scale))
-                surface = blur_surface(surface, factor)
+                surface = blur_surface(surface, 10 * canvas.scale)
             # Bake the dim into the cached backdrop once instead of blending a
             # full-screen translucent rect on every frame.
             Canvas(surface, scale=canvas.scale, logical_size=canvas.size).rect(

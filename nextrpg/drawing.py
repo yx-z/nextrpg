@@ -554,13 +554,42 @@ class Canvas:
             self.surface.set_clip(old)
 
 
-def blur_surface(surface: Surface, factor: int = 8) -> Surface:
-    """Cheap box blur by down- and up-scaling."""
-    w, h = surface.get_size()
-    if w <= 0 or h <= 0:
+def blur_surface(surface: Surface, radius: float = 10.0) -> Surface:
+    """Gaussian-quality blur of ``surface``; ``radius`` is in pixels.
+
+    ``pygame.transform.gaussian_blur`` is a true 2D convolution and takes
+    seconds on a native-resolution frame. Three separable ``box_blur`` passes
+    (the classic triple-box Gaussian approximation) stay within a couple of
+    levels per channel of it and are far faster. Frames above one megapixel
+    are blurred at half resolution: a blurred image has no high frequencies,
+    so the bilinear round-trip is visually lossless. Older pygame builds
+    without ``box_blur`` fall back to down/up scaling.
+    """
+    width, height = surface.get_size()
+    if width <= 0 or height <= 0 or radius <= 0:
         return surface
-    small = pygame.transform.smoothscale(surface, (max(1, w // factor), max(1, h // factor)))
-    return pygame.transform.smoothscale(small, (w, h))
+    box_blur = getattr(pygame.transform, "box_blur", None)
+    if box_blur is None:
+        factor = max(2, round(radius))
+        small = pygame.transform.smoothscale(
+            surface, (max(1, width // factor), max(1, height // factor))
+        )
+        return pygame.transform.smoothscale(small, (width, height))
+    scale = 0.5 if width * height > 1_000_000 else 1.0
+    if scale != 1.0:
+        source = pygame.transform.smoothscale(
+            surface, (max(1, round(width * scale)), max(1, round(height * scale)))
+        )
+        blur_radius = max(1, round(radius * scale))
+    else:
+        source = surface
+        blur_radius = max(1, round(radius))
+    blurred = source
+    for _ in range(3):
+        blurred = box_blur(blurred, blur_radius)
+    if scale != 1.0:
+        blurred = pygame.transform.smoothscale(blurred, (width, height))
+    return blurred
 
 
 # ---------------------------------------------------------------------------

@@ -340,6 +340,10 @@ The renderer is built to stay cheap per frame:
   surface (zero copy). Resized/fullscreen windows render to a native-resolution
   target and blit it 1:1 at the letterbox offset — no `smoothscale` composite;
   scaled sprite surfaces are cached per scale factor.
+- The menu overlay backdrop is snapshotted and blurred once per open (and
+  rebuilt on resize): `blur_surface` runs three separable `box_blur` passes
+  (a Gaussian-quality approximation, far faster than `gaussian_blur`'s true 2D
+  convolution) at half resolution for frames over one megapixel.
 
 `nextrpg.clear_caches()` (called by `Game.close()`) drops all of these caches
 after `pygame.quit()` so a new `Game` can be created in the same process.

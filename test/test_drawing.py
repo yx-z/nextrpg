@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import pygame
 import pytest
 from pygame import SRCALPHA, Surface
@@ -116,6 +118,46 @@ def test_blur_surface_keeps_size(screen):
     surface.fill((255, 0, 0))
     blurred = blur_surface(surface, 10)
     assert blurred.get_size() == (100, 50)
+
+
+def test_blur_surface_is_gaussian_like_and_invariant_to_input():
+    surface = Surface((240, 120)).convert()
+    surface.fill((0, 0, 0))
+    surface.fill((255, 255, 255), pygame.Rect(80, 20, 80, 80))
+    blurred = blur_surface(surface, 8)
+    assert blurred is not surface
+    assert surface.get_at((80, 20))[:3] == (255, 255, 255)
+    assert blurred.get_size() == (240, 120)
+    # A hard black/white edge becomes a smooth monotonic ramp: no step bigger
+    # than ~5% of full scale per pixel (the old down/up scale gave one big step).
+    ramp = [blurred.get_at((x, 60)).r for x in range(64, 100)]
+    assert ramp[0] < 20 and ramp[-1] > 235
+    assert all(b >= a for a, b in pairwise(ramp))
+    assert max(b - a for a, b in pairwise(ramp)) <= 20
+    # On pygame-ce the result tracks a true Gaussian closely.
+    if hasattr(pygame.transform, "gaussian_blur"):
+        reference = pygame.transform.gaussian_blur(surface, 8)
+        total = 0
+        count = 0
+        for y in range(0, 120, 4):
+            for x in range(0, 240, 4):
+                for channel in range(3):
+                    total += abs(blurred.get_at((x, y))[channel] - reference.get_at((x, y))[channel])
+                    count += 1
+        assert total / count < 4.0
+
+
+def test_blur_surface_handles_large_frames_and_zero_radius():
+    surface = Surface((1280, 800)).convert()
+    surface.fill((0, 0, 0))
+    surface.fill((255, 255, 255), pygame.Rect(500, 300, 280, 200))
+    blurred = blur_surface(surface, 12)
+    assert blurred.get_size() == (1280, 800)
+    # Half-resolution path still blurs the shape's edge smoothly.
+    edge = [blurred.get_at((x, 400)).r for x in range(480, 520)]
+    assert edge[0] < 30 and edge[-1] > 225
+    assert max(b - a for a, b in pairwise(edge)) <= 20
+    assert blur_surface(surface, 0) is surface
 
 
 def test_text_plain_layout_and_cjk():
