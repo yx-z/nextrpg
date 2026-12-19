@@ -177,9 +177,32 @@ class AvatarPosition(Enum):
 
 
 def _build_bubble_layer(
-    bubble: Rect, tail_points: list[Vec2], cfg: SayConfig
-) -> tuple[Surface, Vec2]:
-    """Render the bubble body plus slanted tail into one cached RGBA layer."""
+    bubble: Rect,
+    tail_points: list[Vec2],
+    cfg: SayConfig,
+    scale: float = 1.0,
+) -> tuple[Surface, tuple[int, int], Vec2]:
+    """Render the bubble body plus slanted tail into one cached RGBA layer.
+
+    Built at the canvas' pixel ``scale`` so rounded corners and the outline
+    are drawn at native resolution on high-DPI render targets instead of
+    being an upscaled low-resolution bitmap.
+    """
+    if scale != 1.0:
+        bubble = Rect(
+            bubble.x * scale,
+            bubble.y * scale,
+            bubble.width * scale,
+            bubble.height * scale,
+        )
+        tail_points = [Vec2(p.x * scale, p.y * scale) for p in tail_points]
+        radius = round(cfg.border_radius * scale)
+        border_width = (
+            max(1, round(cfg.border_width * scale)) if cfg.border_width > 0 else 0
+        )
+    else:
+        radius = cfg.border_radius
+        border_width = cfg.border_width
     xs = [bubble.left, bubble.right, *(p.x for p in tail_points)]
     ys = [bubble.top, bubble.bottom, *(p.y for p in tail_points)]
     left = math.floor(min(xs)) - 1
@@ -187,7 +210,8 @@ def _build_bubble_layer(
     width = math.ceil(max(xs)) - left + 2
     height = math.ceil(max(ys)) - top + 2
     layer = Surface((max(1, width), max(1, height)), SRCALPHA)
-    origin = Vec2(left, top)
+    origin = Vec2(left / scale, top / scale)
+    pixel_origin = (left, top)
     rect = PygameRect(
         round(bubble.x - left),
         round(bubble.y - top),
@@ -199,14 +223,13 @@ def _build_bubble_layer(
     # Fill as a solid silhouette, then tint it: drawing the tail and the body
     # separately would double-blend the translucent colour where they overlap.
     mask = Surface(layer.get_size(), SRCALPHA)
-    pg_draw.rect(mask, (255, 255, 255, 255), rect, border_radius=cfg.border_radius)
+    pg_draw.rect(mask, (255, 255, 255, 255), rect, border_radius=radius)
     if tail:
         pg_draw.polygon(mask, (255, 255, 255, 255), tail)
     mask.fill(cfg.background.rgba, special_flags=BLEND_RGBA_MULT)
     layer.blit(mask, (0, 0))
 
     border = cfg.border_color
-    border_width = cfg.border_width
     if border is not None and border_width > 0:
         stroke = Surface(layer.get_size(), SRCALPHA)
         if tail:
@@ -222,20 +245,20 @@ def _build_bubble_layer(
                 stroke.set_clip(clip)
                 pg_draw.rect(
                     stroke, border.rgba, rect, border_width,
-                    border_radius=cfg.border_radius,
+                    border_radius=radius,
                 )
             stroke.set_clip(None)
         else:
             pg_draw.rect(
                 stroke, border.rgba, rect, border_width,
-                border_radius=cfg.border_radius,
+                border_radius=radius,
             )
         layer.blit(stroke, (0, 0))
         if tail:
             apex = tail[2]
             for base in tail[:2]:
                 pg_draw.line(layer, border.rgba, base, apex, border_width)
-    return layer, origin
+    return layer, pixel_origin, origin
 
 
 class Say(Effect):
@@ -270,6 +293,7 @@ class Say(Effect):
         self._bubble_key: tuple[Any, ...] | None = None
         self._bubble_layer: Surface | None = None
         self._bubble_origin = Vec2(0, 0)
+        self._bubble_pixel_origin = (0, 0)
 
     # -- lifecycle ------------------------------------------------------
     def start(self, scene: MapScene) -> None:
@@ -481,14 +505,19 @@ class Say(Effect):
         bubble, tail_points, _ = self._bubble_geometry(scene, canvas)
         # Bubble body + tail + border live on a translucent layer that is
         # cached while the geometry is unchanged (the fade/typewriter only
-        # changes the blit alpha, not the layer itself).
-        key = (bubble, tuple(tail_points))
+        # changes the blit alpha, not the layer itself). The layer is built
+        # at the canvas' pixel scale so its outline stays crisp on high-DPI
+        # targets.
+        scale = canvas.scale
+        key = (bubble, tuple(tail_points), scale)
         if key != self._bubble_key or self._bubble_layer is None:
-            self._bubble_layer, self._bubble_origin = _build_bubble_layer(
-                bubble, tail_points, cfg
-            )
+            (
+                self._bubble_layer,
+                self._bubble_pixel_origin,
+                self._bubble_origin,
+            ) = _build_bubble_layer(bubble, tail_points, cfg, scale)
             self._bubble_key = key
-        canvas.blit(self._bubble_layer, self._bubble_origin, alpha=alpha)
+        canvas.blit_pixels(self._bubble_layer, self._bubble_pixel_origin, alpha=alpha)
 
         # text column origin
         text_size = self._text_layout.size

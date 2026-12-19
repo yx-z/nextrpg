@@ -86,10 +86,13 @@ def clear_scaled_cache() -> None:
     _scaled_cache.clear()
 
 
-def _scaled_surface(surface: Surface, scale: float) -> Surface:
-    if scale == 1.0:
+def _sized_surface(surface: Surface, width: int, height: int) -> Surface:
+    """A smoothscaled copy of ``surface`` at a pixel size (cached)."""
+    width = max(1, int(width))
+    height = max(1, int(height))
+    if (width, height) == surface.get_size():
         return surface
-    key = round(scale * 10_000)
+    key = (width, height)
     per_source = _scaled_cache.get(surface)
     if per_source is not None:
         cached = per_source.get(key)
@@ -98,8 +101,6 @@ def _scaled_surface(surface: Surface, scale: float) -> Surface:
     else:
         per_source = {}
         _scaled_cache[surface] = per_source
-    width = max(1, round(surface.get_width() * scale))
-    height = max(1, round(surface.get_height() * scale))
     scaled = pygame.transform.smoothscale(surface, (width, height))
     if len(per_source) >= 4:
         per_source.clear()
@@ -107,56 +108,112 @@ def _scaled_surface(surface: Surface, scale: float) -> Surface:
     return scaled
 
 
+def _scaled_surface(surface: Surface, scale: float) -> Surface:
+    if scale == 1.0:
+        return surface
+    return _sized_surface(
+        surface,
+        round(surface.get_width() * scale),
+        round(surface.get_height() * scale),
+    )
+
+
 @savable("nextrpg.drawing")
 class Drawing:
-    """An image that can be cropped, scaled and blitted."""
+    """An image that can be cropped, scaled and blitted.
+
+    ``logical_size`` is the area the image occupies in the logical layout,
+    independent of its pixel resolution: a 3840x2160 ``@3x`` artwork can fill
+    a 1280x720 box and is resampled from the full-resolution source on a
+    high-DPI render target instead of from a low-resolution copy.
+    """
 
     def __init__(
         self,
         source: str | Path | Surface,
         *,
         crop: Rect | None = None,
+        logical_size: Size | None = None,
     ) -> None:
         if isinstance(source, Surface):
             surface = source
             path: str | None = None
             crop_rect: tuple[float, float, float, float] | None = None
+            if logical_size is None:
+                logical_size = Size(surface.get_width(), surface.get_height())
+            source_logical_size: Size | None = None
         else:
             path = os.fspath(source)
             surface = load_surface(path)
+            pixel_size = Size(surface.get_width(), surface.get_height())
+            if logical_size is None:
+                logical_size = pixel_size
+            source_logical_size = logical_size
             crop_rect = None
             if crop is not None:
-                bounded = crop.intersection(Rect(0, 0, surface.get_width(), surface.get_height()))
-                if bounded is None:
+                bounded = crop.intersection(
+                    Rect(0, 0, logical_size.width, logical_size.height)
+                )
+                if bounded is None or bounded.width <= 0 or bounded.height <= 0:
                     raise ValueError(f"Crop {crop} lies outside {path!r}.")
-                surface = surface.subsurface(pygame.Rect(bounded.as_int)).copy()
+                kx = pixel_size.width / logical_size.width
+                ky = pixel_size.height / logical_size.height
+                pixel_rect = pygame.Rect(
+                    round(bounded.x * kx),
+                    round(bounded.y * ky),
+                    round(bounded.width * kx),
+                    round(bounded.height * ky),
+                ).clip(surface.get_rect())
+                if pixel_rect.width <= 0 or pixel_rect.height <= 0:
+                    raise ValueError(f"Crop {crop} lies outside {path!r}.")
+                surface = surface.subsurface(pixel_rect).copy()
                 crop_rect = (bounded.x, bounded.y, bounded.width, bounded.height)
+                logical_size = Size(bounded.width, bounded.height)
         self.surface = surface
         self.source = path
         self.crop_rect = crop_rect
+        self.logical_size = logical_size
+        self._source_logical_size = source_logical_size
 
     @property
     def size(self) -> Size:
-        return Size(self.surface.get_width(), self.surface.get_height())
+        return self.logical_size
 
     @property
     def width(self) -> float:
-        return self.surface.get_width()
+        return self.logical_size.width
 
     @property
     def height(self) -> float:
-        return self.surface.get_height()
+        return self.logical_size.height
 
     def crop(self, rect: Rect) -> Drawing:
         bounded = rect.intersection(Rect(0, 0, self.width, self.height))
         if bounded is None or bounded.width <= 0 or bounded.height <= 0:
             raise ValueError(f"Empty crop {rect} for drawing of size {self.size}.")
-        surface = self.surface.subsurface(pygame.Rect(bounded.as_int)).copy()
-        result = Drawing(surface)
+        kx = self.surface.get_width() / self.width
+        ky = self.surface.get_height() / self.height
+        pixel_rect = pygame.Rect(
+            round(bounded.x * kx),
+            round(bounded.y * ky),
+            round(bounded.width * kx),
+            round(bounded.height * ky),
+        ).clip(self.surface.get_rect())
+        surface = self.surface.subsurface(pixel_rect).copy()
+        result = Drawing(surface, logical_size=Size(bounded.width, bounded.height))
         if self.source is not None:
-            base_x, base_y = (self.crop_rect[0], self.crop_rect[1]) if self.crop_rect else (0.0, 0.0)
-            inner = Rect(bounded.x + base_x, bounded.y + base_y, bounded.width, bounded.height)
-            result = Drawing(self.source, crop=inner)
+            base_x, base_y = (
+                (self.crop_rect[0], self.crop_rect[1]) if self.crop_rect else (0.0, 0.0)
+            )
+            inner = Rect(
+                bounded.x + base_x,
+                bounded.y + base_y,
+                bounded.width,
+                bounded.height,
+            )
+            result = Drawing(
+                self.source, crop=inner, logical_size=self._source_logical_size
+            )
         return result
 
     def scale(self, size: Size) -> Drawing:
@@ -166,12 +223,15 @@ class Drawing:
         return Drawing(surface)
 
     def flip(self, *, horizontal: bool = False, vertical: bool = False) -> Drawing:
-        return Drawing(pygame.transform.flip(self.surface, horizontal, vertical))
+        return Drawing(
+            pygame.transform.flip(self.surface, horizontal, vertical),
+            logical_size=self.logical_size,
+        )
 
     def with_alpha(self, alpha: float) -> Drawing:
         surface = self.surface.copy()
         surface.set_alpha(round(max(0.0, min(1.0, alpha)) * 255))
-        return Drawing(surface)
+        return Drawing(surface, logical_size=self.logical_size)
 
     def blit(
         self,
@@ -185,7 +245,7 @@ class Drawing:
             top_left = position
         else:
             top_left = position + anchor.offset(self.size)
-        canvas.blit(self.surface, top_left, alpha=alpha)
+        canvas.blit(self.surface, top_left, alpha=alpha, display_size=self.size)
 
     # -- saving ---------------------------------------------------------
     def to_save(self) -> dict[str, Any]:
@@ -193,16 +253,22 @@ class Drawing:
             raise ValueError(
                 "Only drawings loaded from an image file can be saved."
             )
-        return {
+        data: dict[str, Any] = {
             "source": self.source,
             "crop": list(self.crop_rect) if self.crop_rect else None,
         }
+        pixel = Size(self.surface.get_width(), self.surface.get_height())
+        if self.logical_size != pixel:
+            data["logical_size"] = [self.logical_size.width, self.logical_size.height]
+        return data
 
     @classmethod
     def from_save(cls, data: dict[str, Any]) -> Drawing:
         crop_data = data.get("crop")
         crop = Rect(*crop_data) if crop_data else None
-        return cls(data["source"], crop=crop)
+        logical_data = data.get("logical_size")
+        logical = Size(*logical_data) if logical_data else None
+        return cls(data["source"], crop=crop, logical_size=logical)
 
 
 # ---------------------------------------------------------------------------
@@ -295,8 +361,11 @@ class Canvas:
         elif alpha > 0.001:
             # Temporarily set per-surface alpha instead of copying the whole
             # surface every frame; the previous value is restored afterwards.
+            # The per-surface alpha already on the surface (e.g. a text colour
+            # with alpha) composes multiplicatively with ``alpha``.
             previous = surface.get_alpha()
-            surface.set_alpha(round(alpha * 255))
+            base = 255 if previous is None else previous
+            surface.set_alpha(round(base * alpha))
             try:
                 if area is None:
                     self.surface.blit(surface, pos)
@@ -322,22 +391,32 @@ class Canvas:
         *,
         alpha: float = 1.0,
         area: Rect | None = None,
+        display_size: Size | None = None,
     ) -> None:
-        surface = image.surface if isinstance(image, Drawing) else image
+        if isinstance(image, Drawing):
+            surface = image.surface
+            if display_size is None:
+                display_size = image.size
+        else:
+            surface = image
+        if display_size is None:
+            display_size = Size(surface.get_width(), surface.get_height())
         scale = self.scale
-        if scale == 1.0:
-            pos = (round(position.x), round(position.y))
-            area_arg = pygame.Rect(area.as_int) if area is not None else None
-            self._blit_px(surface, pos, alpha=alpha, area=area_arg)
-            return
-        pixel_surface = _scaled_surface(surface, scale)
+        target_w = max(1, round(display_size.width * scale))
+        target_h = max(1, round(display_size.height * scale))
+        if (target_w, target_h) == surface.get_size():
+            pixel_surface = surface
+        else:
+            pixel_surface = _sized_surface(surface, target_w, target_h)
         pos = (round(position.x * scale), round(position.y * scale))
         area_arg = None
         if area is not None:
-            x0 = round(area.x * scale)
-            y0 = round(area.y * scale)
-            x1 = round((area.x + area.width) * scale)
-            y1 = round((area.y + area.height) * scale)
+            rx = target_w / display_size.width if display_size.width else 1.0
+            ry = target_h / display_size.height if display_size.height else 1.0
+            x0 = round(area.x * rx)
+            y0 = round(area.y * ry)
+            x1 = round((area.x + area.width) * rx)
+            y1 = round((area.y + area.height) * ry)
             area_arg = pygame.Rect(x0, y0, max(0, x1 - x0), max(0, y1 - y0))
         self._blit_px(pixel_surface, pos, alpha=alpha, area=area_arg)
 

@@ -59,12 +59,33 @@ def test_button_measures_label_once_and_caches_shadow_style(monkeypatch):
     assert len(calls) == 1
     assert button._label_size == original_size(button._label, default_style=style)
     assert button._shadow_style.color == Color(0, 0, 0, 140)
+    # The shadow is its own Text: the label runs already carry ``style``, so
+    # reusing the label with default_style would draw a white offset ghost.
+    assert button._shadow_label is not button._label
+    assert button._shadow_label.runs[0].style == button._shadow_style
+    assert button._shadow_label.runs[0].style.font == style.font
+    assert button._shadow_label.runs[0].style.size == style.size
 
     surface = Surface((100, 40), pygame.SRCALPHA)
     button.draw(Canvas(surface))
     button.selected = True
     button.draw(Canvas(surface), alpha=0.5)
     assert len(calls) == 1  # drawing reuses the cached measurement
+
+
+def test_image_layer_prefers_hi_res_sibling(assets):
+    from nextrpg import Drawing, Size
+
+    # The Tiled layer keeps referencing the logical-resolution image, while a
+    # "@2x" sibling supplies native pixels for high-DPI render targets.
+    big = Surface((1280, 720))
+    big.fill((10, 20, 30))
+    pygame.image.save(big, assets["dir"] / "bg@2x.png")
+
+    drawing = WidgetLoader(assets["widget_tmx"]).image_layer("background")
+    assert isinstance(drawing, Drawing)
+    assert drawing.size == Size(640, 360)
+    assert drawing.surface.get_size() == (1280, 720)
 
 
 def test_widget_loader(assets):

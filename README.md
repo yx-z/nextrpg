@@ -206,6 +206,12 @@ Text stays sharp at any window size and display scaling:
   shapes, positions and **font pixel sizes** are scaled before rasterization, so
   glyphs are drawn at full native pixels and only blitted 1:1 to the window.
   At exactly the logical size the world renders straight onto the window.
+- Artwork can ship a high-resolution `@2x` / `@3x` sibling next to the image a
+  Tiled layer references (`title.png` → `title@3x.jpg`). `WidgetLoader` picks
+  it up automatically and draws it into the layer's logical box;
+  `Drawing(path, logical_size=Size(1280, 720))` does the same for standalone
+  images. On a high-DPI window the full-resolution art is resampled straight
+  to the native target instead of upscaling the small image.
 
 Press **F1** to toggle fullscreen (`KeyConfig.fullscreen_toggle`) and **F2** to
 toggle the FPS readout in the window title (`KeyConfig.fps_toggle`);

@@ -88,6 +88,34 @@ def clear_widget_cache() -> None:
     _load_tmx.cache_clear()
 
 
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _hi_res_source(path: Path) -> Path | None:
+    """A ``name@3x.*`` / ``name@2x.*`` hi-DPI sibling of ``path``, if any.
+
+    Tiled layers keep referencing the logical-resolution image (so the map
+    stays laid out in 1280x720 coordinates), while the engine draws the
+    high-resolution artwork into the same logical box.
+    """
+    for factor in (3, 2):
+        for suffix in _IMAGE_SUFFIXES:
+            candidate = path.with_name(f"{path.stem}@{factor}x{suffix}")
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _layer_drawing(layer: TiledImageLayer, base_dir: Path) -> Drawing:
+    source = getattr(layer, "source", None)
+    if source:
+        hi_res = _hi_res_source(base_dir / source)
+        if hi_res is not None:
+            width, height = layer.image.get_size()
+            return Drawing(hi_res, logical_size=Size(width, height))
+    return Drawing(layer.image)
+
+
 class WidgetLoader:
     """Reads image layers and named object rectangles from a Tiled map."""
 
@@ -102,7 +130,7 @@ class WidgetLoader:
             raise KeyError(f"No layer named {name!r} in {self.path}.") from exc
         if not isinstance(layer, TiledImageLayer):
             raise TypeError(f"Layer {name!r} in {self.path} is not an image layer.")
-        return Drawing(layer.image)
+        return _layer_drawing(layer, self.path.parent)
 
     def has_rect(self, name: str) -> bool:
         return any(getattr(obj, "name", None) == name for obj in self._objects())
@@ -178,6 +206,11 @@ class Button(Widget):
         self._label = Text(spec.label, style)
         self._label_size = self._label.size(default_style=style)
         self._shadow_style = style.with_color(Color(0, 0, 0, 140))
+        # The label already carries ``style`` on its runs, so the shadow must be
+        # its own Text: passing the shadow as ``default_style`` would be ignored
+        # and produced an offset white ghost (blurry-looking) instead of a dark
+        # drop shadow.
+        self._shadow_label = Text(spec.label, self._shadow_style)
         self.selected = False
         self.hovered = False
 
@@ -200,12 +233,7 @@ class Button(Widget):
             self.rect.center.x - self._label_size.width / 2,
             self.rect.center.y - self._label_size.height / 2,
         )
-        self._label.draw(
-            canvas,
-            pos + Vec2(2, 2),
-            default_style=self._shadow_style,
-            alpha=alpha * 0.8,
-        )
+        self._shadow_label.draw(canvas, pos + Vec2(2, 2), alpha=alpha * 0.8)
         self._label.draw(canvas, pos, default_style=self.style, alpha=alpha)
 
 

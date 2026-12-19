@@ -213,7 +213,9 @@ def test_canvas_blit_alpha_restores_source_and_supports_area():
     canvas.blit(source, Vec2(0, 0), alpha=0.25)
     # The per-surface alpha is restored after the translucent blit.
     assert source.get_alpha() == 128
-    assert 58 <= target.get_at((2, 2))[3] <= 70
+    # ``alpha`` composes multiplicatively with the source's own alpha:
+    # 128/255 * 0.25 ≈ 0.125 coverage instead of overriding it to 0.25.
+    assert 26 <= target.get_at((2, 2))[3] <= 38
     assert target.get_at((2, 2))[:3] == (200, 100, 50)
 
     # A later opaque blit still uses the source's own alpha (128), proving the
@@ -291,6 +293,86 @@ def test_canvas_scale_maps_logical_coordinates_and_rasters_text_natively():
 
     clear_scaled_cache()
     assert len(_scaled_cache) == 0
+
+
+def test_hi_res_drawing_uses_logical_size_and_draws_at_display_size():
+    from nextrpg import clear_caches
+
+    clear_caches()
+    # A 16x16 pixel artwork representing a 8x8 logical box (a "@2x" asset).
+    source = Surface((16, 16))
+    source.fill((200, 0, 0))
+    drawing = Drawing(source, logical_size=Size(8, 8))
+    assert drawing.size == Size(8, 8)
+    assert drawing.width == 8 and drawing.height == 8
+
+    # Native canvas: the hi-res art is downsampled into its 8x8 logical box.
+    surface = Surface((32, 32))
+    surface.fill((0, 0, 0))
+    drawing.blit(Canvas(surface), Vec2(4, 4))
+    assert surface.get_at((4, 4))[:3] == (200, 0, 0)
+    assert surface.get_at((11, 11))[:3] == (200, 0, 0)
+    assert surface.get_at((12, 12))[:3] == (0, 0, 0)
+
+    # Scaled canvas (2x): the 8x8 logical box becomes 16x16 physical pixels,
+    # so the 16x16 source is blitted 1:1 without any resampling.
+    scaled = Surface((64, 64))
+    scaled.fill((0, 0, 0))
+    canvas = Canvas(scaled, scale=2.0, logical_size=Size(32, 32))
+    drawing.blit(canvas, Vec2(4, 4))
+    assert scaled.get_at((8, 8))[:3] == (200, 0, 0)
+    assert scaled.get_at((23, 23))[:3] == (200, 0, 0)
+    assert scaled.get_at((24, 24))[:3] == (0, 0, 0)
+
+
+def test_hi_res_drawing_crop_and_save_roundtrip(tmp_path):
+    from nextrpg import clear_caches
+
+    clear_caches()
+    big = Surface((16, 16))
+    big.fill((10, 20, 30))
+    big.fill((90, 180, 220), pygame.Rect(8, 0, 8, 16))
+    path = tmp_path / "art@2x.png"
+    pygame.image.save(big, path)
+
+    drawing = Drawing(path, logical_size=Size(8, 8))
+    assert drawing.surface.get_size() == (16, 16)
+    assert drawing.size == Size(8, 8)
+
+    # Crops use logical coordinates and keep the source scale.
+    right = drawing.crop(Rect(4, 0, 4, 8))
+    assert right.size == Size(4, 8)
+    assert right.surface.get_size() == (8, 16)
+    assert right.surface.get_at((2, 2))[:3] == (90, 180, 220)
+
+    # logical_size survives the save roundtrip only when it differs from pixels.
+    restored = Drawing.from_save(drawing.to_save())
+    assert restored.size == Size(8, 8)
+    assert restored.surface.get_size() == (16, 16)
+    plain_path = tmp_path / "plain.png"
+    pygame.image.save(big, plain_path)
+    assert "logical_size" not in Drawing(plain_path).to_save()
+
+
+def test_alpha_blit_multiplies_existing_surface_alpha():
+    from nextrpg import Canvas, Vec2
+
+    target = Surface((4, 4))
+    target.fill((0, 0, 0))
+    source = Surface((4, 4))
+    source.fill((255, 255, 255))
+    source.set_alpha(200)
+    # Final coverage should be 200/255 * 0.5 ≈ 0.39, not 0.5 overwriting 200.
+    Canvas(target).blit(source, Vec2(0, 2), alpha=0.5)
+    assert 92 <= target.get_at((0, 2))[0] <= 108
+    assert source.get_alpha() == 200  # restored after the blit
+
+    # Without a prior per-surface alpha the plain alpha still applies.
+    plain = Surface((4, 4))
+    plain.fill((255, 255, 255))
+    target.fill((0, 0, 0))
+    Canvas(target).blit(plain, Vec2(0, 2), alpha=0.5)
+    assert 120 <= target.get_at((0, 2))[0] <= 136
 
 
 def test_get_font_resolves_real_bold_face_like_sysfont():
