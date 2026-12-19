@@ -1,20 +1,15 @@
 [project]
 name = "nextrpg"
-version = "0.1.31"
+version = "0.2.0"
 description = "Build your next RPG (Role Playing Game)."
 authors = [{ name = "yx-z", email = "yx-z@outlook.com" }]
-# Python 3.14 is load-bearing: the library uses PEP 750 template strings
-# (t-strings) as the backbone of its logging/debug-overlay system. core/logger.py
-# defines a Logger whose debug/info/error accept string.templatelib.Template,
-# renders them via join+format (str(Template) is a repr, not rendered text), and
-# uses Template.strings as a stable dedup key for timed log entries; callsites
-# use t"..." (e.g. character/moving_character_on_screen.py). t-strings cannot be
-# polyfilled below 3.14. PEP 649 deferred annotations are also relied upon
-# (e.g. core/time.py forward-references Countdown below its use site).
-requires-python = ">=3.14"
+# Python 3.12+ (PEP 695 generic syntax, `type` alias statements). 3.12 is also
+# the CPython version used by the pygbag / pygame-web wasm runtime, so the
+# package stays importable there for the browser build.
+requires-python = ">=3.12"
 readme = "README.md"
 
-dependencies = ["pygame-ce", "pytmx", "cachetools", "frozendict"]
+dependencies = ["pygame-ce", "pytmx"]
 
 [tool.black]
 line-length = 80
@@ -25,3 +20,10 @@ profile = "black"
 [tool.pylint]
 max-line-length = 80
 ignored-modules = "pygame"
+
+[tool.ruff.lint.per-file-ignores]
+# __all__ is grouped by API layer (specs, runtime, story DSL, support).
+"nextrpg/__init__.py" = ["RUF022"]
+# Defaults are frozen, hashable Size/Color value objects; sharing one instance
+# as a dataclass default is safe and intentional.
+"nextrpg/config.py" = ["RUF009"]

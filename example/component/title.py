@@ -1,3 +1,5 @@
+"""Title scene: background image from Tiled plus a horizontal button row."""
+
 from typing import Any
 
 from example.component.save_slot import TMX_DIR, create_save_panel
@@ -9,56 +11,63 @@ from nextrpg import (
     GameSave,
     GameSaveMeta,
     GameState,
-    MapScene,
+    GoTo,
     Panel,
+    PanelScene,
     PanelSpec,
-    SaveIo,
+    QuitGame,
+    SaveStore,
     Scene,
     ScrollDirection,
-    TransitionScene,
     WidgetLoader,
-    post_quit_event,
+    World,
 )
 
 
-def click_start(start: Button, state: GameState) -> TransitionScene:
-    def new_game(st: GameState) -> MapScene:
-        player = create_player()
-        map_spec = exterior_scene(player, st)
-        return map_spec()
+def start_game(world: World) -> Scene:
+    # Both map modules must be imported for their @map_scene registrations.
+    from example.scene import interior_scene  # noqa: F401
 
-    return TransitionScene(new_game)
-
-
-def click_load(
-    button: Button, state: GameState, slot: str
-) -> TransitionScene | None:
-    save_io = SaveIo(slot)
-
-    def load_game(st: GameState) -> tuple[Scene, GameState]:
-        game = save_io.load(GameSave)
-        assert game, f"Save slot #{slot} is empty."
-        return game.scene, game.state
-
-    if save_io.load(GameSaveMeta):
-        return TransitionScene(load_game)
-    return None
+    player = create_player()
+    return exterior_scene(player, world.state).build()
 
 
-def title(*_: Any) -> Panel:
-    tmx = WidgetLoader(TMX_DIR / "title.tmx")
-    return Panel(
-        background=tmx.image_layer("background"),
-        name_to_on_screens=tmx.name_to_on_screens,
-        is_selected=True,
-        spec=PanelSpec(
+def click_start(button: Button, state: GameState) -> GoTo:
+    return GoTo(start_game)
+
+
+def click_load(button: Button, state: GameState, slot: str) -> GoTo | None:
+    store = SaveStore(slot)
+    if store.load(GameSaveMeta) is None:
+        return None
+
+    def load_game(world: World) -> tuple[Scene, GameState]:
+        from example.scene import interior_scene  # noqa: F401
+
+        save = store.load(GameSave)
+        if save is None:
+            raise FileNotFoundError(f"Save slot #{slot} is empty.")
+        return save.restore()
+
+    return GoTo(load_game)
+
+
+def title(*_: Any) -> PanelScene:
+    loader = WidgetLoader(TMX_DIR / "title.tmx")
+    panel = Panel(
+        loader,
+        PanelSpec(
             name="buttons",
-            scroll_direction=ScrollDirection.HORIZONTAL,
+            direction=ScrollDirection.HORIZONTAL,
+            loop=True,
             widgets=(
-                ButtonSpec(text="start", on_click=click_start),
-                ButtonSpec(text="load", on_click=create_save_panel(click_load)),
-                ButtonSpec(text="options", on_click=print),  # TODO: Implement.
-                ButtonSpec(text="exit", on_click=post_quit_event),
+                ButtonSpec("start", click_start),
+                ButtonSpec("load", create_save_panel(click_load)),
+                ButtonSpec("options", print),  # TODO: implement options.
+                ButtonSpec("exit", lambda button, state: QuitGame()),
             ),
         ),
+        is_root=True,
+        animate=False,
     )
+    return PanelScene(panel, loader.image_layer("background"))

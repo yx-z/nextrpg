@@ -1,25 +1,28 @@
+"""The exterior map: an item pickup and the entrance to the interior."""
+
 from typing import Literal
 
 from example.item.item import ItemKey
 from example.scene.scene_common import AUDIO_DIR, TMX_DIR, alert_sound
 from nextrpg import (
     DISMISS_EVENT,
-    EventfulScene,
     GameState,
     MapMove,
     MapSpec,
     MusicSpec,
-    NpcOnScreen,
     NpcSpec,
-    PlayerOnScreen,
     PlayerSpec,
     Text,
     config,
+    fade_out_character,
+    map_scene,
+    story,
 )
 
 
+@map_scene("exterior")
 def exterior_scene(player: PlayerSpec, state: GameState) -> MapSpec:
-    # Local import to avoid circular dependency.
+    # Local import to avoid a circular import between the two maps.
     from example.scene.interior_scene import interior_scene
 
     return MapSpec(
@@ -31,18 +34,14 @@ def exterior_scene(player: PlayerSpec, state: GameState) -> MapSpec:
     )
 
 
-def pick_up_fruit(
-    player: PlayerOnScreen,
-    fruit: NpcOnScreen,
-    scene: EventfulScene,
-    state: GameState,
-) -> Literal[DISMISS_EVENT]:
+@story
+def pick_up_fruit(player, npc, scene, state) -> Literal[DISMISS_EVENT]:
     alert_sound().play()
-    scene.fade_out_character(fruit)
+    fade_out_character(npc)
 
-    cfg = config().event.say_event.text_config
+    cfg = config().say.text_style
     icon = config().rpg.item.get_icon(ItemKey.FRUIT) or ""
     scene: Text("You picked up the fruit! ", cfg) + icon
 
-    state.update_event(inventory_update=ItemKey.FRUIT)
+    state.inventory.add(ItemKey.FRUIT)
     return DISMISS_EVENT

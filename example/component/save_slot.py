@@ -1,40 +1,40 @@
+"""Save-slot panel shared by the title screen and the in-game menu."""
+
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
 from nextrpg import (
     AddChildWidget,
     Button,
-    ButtonConfig,
     ButtonSpec,
-    FadeIn,
     GameSaveMeta,
     GameState,
-    MoveTo,
     PanelSpec,
-    SaveIo,
+    SaveStore,
+    ScrollDirection,
     Size,
-    TimedAnimationSpec,
-    WidgetInteractionResult,
 )
 
-TMX_DIR = Path(__file__).parent / "tmx"
-ENTER_ANIMATION = TimedAnimationSpec(FadeIn).compose(MoveTo, offset=Size(0, 50))
+TMX_DIR = Path(__file__).resolve().parent / "tmx"
+SAVE_SLOTS = 10
+
+type ClickSaveSlot = Callable[[Button, GameState, str], Any]
 
 
 def create_save_panel(
-    click_save_slot: Callable[
-        [Button, GameState, str], WidgetInteractionResult
-    ],
+    click_save_slot: ClickSaveSlot,
 ) -> Callable[[Button, GameState], AddChildWidget]:
     def on_click(button: Button, state: GameState) -> AddChildWidget:
         return AddChildWidget(
             PanelSpec(
                 name="panel",
-                enter_animation=ENTER_ANIMATION,
+                direction=ScrollDirection.VERTICAL,
                 loop=False,
+                enter_animation=True,
                 widgets=tuple(
                     create_save_slot(str(slot), click_save_slot)
-                    for slot in range(10)
+                    for slot in range(SAVE_SLOTS)
                 ),
             )
         )
@@ -42,19 +42,15 @@ def create_save_panel(
     return on_click
 
 
-def create_save_slot(
-    slot: str,
-    click_save_slot: Callable[
-        [Button, GameState, str], WidgetInteractionResult
-    ],
-) -> ButtonSpec:
+def create_save_slot(slot: str, click_save_slot: ClickSaveSlot) -> ButtonSpec:
+    meta = SaveStore(slot).load(GameSaveMeta)
+    label = (
+        f"Save #{slot}: {meta.save_time_str}"
+        if meta is not None
+        else f"Empty Save Slot #{slot}"
+    )
     return ButtonSpec(
-        text=(
-            f"Save #{slot}: {meta.save_time_str}"
-            if (meta := SaveIo(slot).load(GameSaveMeta))
-            else f"Empty Save Slot #{slot}"
-        ),
-        on_click=lambda btn, state: click_save_slot(btn, state, slot),
-        config=ButtonConfig(Size(400, 100)),
-        metadata=(("slot", slot),),
+        label=label,
+        on_click=lambda button, state: click_save_slot(button, state, slot),
+        size=Size(400, 72),
     )

@@ -1,0 +1,560 @@
+"""Panels, buttons, Tiled-driven widget layout and the in-game menu overlay."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
+from enum import Enum, auto
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from pygame import Surface
+from pytmx import load_pygame
+from pytmx.pytmx import TiledImageLayer
+
+from nextrpg.color import Color
+from nextrpg.config import MenuConfig, TextConfig, config
+from nextrpg.drawing import Canvas, Drawing, Text, blur_surface
+from nextrpg.engine import Scene, SceneFactory, World
+from nextrpg.geometry import Rect, Size, Vec2, clamp, ease_out
+from nextrpg.input import InputEvent, MouseDown, MouseMove, is_key
+
+
+class ScrollDirection(Enum):
+    HORIZONTAL = auto()
+    VERTICAL = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class ButtonSpec:
+    label: str
+    on_click: Callable[[Button, Any], Any] | None = None
+    size: Size | None = None
+
+    def with_label(self, label: str) -> ButtonSpec:
+        return replace(self, label=label)
+
+
+@dataclass(frozen=True)
+class PanelSpec:
+    """Buttons laid out in the TMX object region named ``name``."""
+
+    name: str
+    widgets: tuple[ButtonSpec, ...] = ()
+    direction: ScrollDirection = ScrollDirection.VERTICAL
+    loop: bool = True
+    enter_animation: bool = True
+
+
+# -- actions returned by button callbacks ------------------------------------
+
+
+@dataclass(frozen=True)
+class AddChildWidget:
+    spec: PanelSpec
+
+
+@dataclass(frozen=True)
+class ReplaceWidget:
+    spec: ButtonSpec
+    target: Button
+
+
+@dataclass(frozen=True)
+class GoTo:
+    factory: SceneFactory
+
+
+@dataclass(frozen=True)
+class QuitGame:
+    pass
+
+
+# ---------------------------------------------------------------------------
+# TMX widget layout loader
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=32)
+def _load_tmx(path: str, mtime: float) -> Any:
+    return load_pygame(path)
+
+
+def clear_widget_cache() -> None:
+    """Drop cached widget TMX files (see :func:`nextrpg.clear_caches`)."""
+    _load_tmx.cache_clear()
+
+
+class WidgetLoader:
+    """Reads image layers and named object rectangles from a Tiled map."""
+
+    def __init__(self, tmx: Path | str) -> None:
+        self.path = Path(tmx)
+        self._tmx = _load_tmx(str(self.path.resolve()), self.path.stat().st_mtime)
+
+    def image_layer(self, name: str) -> Drawing:
+        try:
+            layer = self._tmx.get_layer_by_name(name)
+        except ValueError as exc:
+            raise KeyError(f"No layer named {name!r} in {self.path}.") from exc
+        if not isinstance(layer, TiledImageLayer):
+            raise TypeError(f"Layer {name!r} in {self.path} is not an image layer.")
+        return Drawing(layer.image)
+
+    def has_rect(self, name: str) -> bool:
+        return any(getattr(obj, "name", None) == name for obj in self._objects())
+
+    def rect(self, name: str) -> Rect:
+        obj = self.object(name)
+        return Rect(obj.x, obj.y, obj.width, obj.height)
+
+    def object(self, name: str) -> Any:
+        for obj in self._objects():
+            if getattr(obj, "name", None) == name:
+                return obj
+        raise KeyError(f"No object named {name!r} in {self.path}.")
+
+    def _objects(self) -> Any:
+        for index in self._tmx.visible_object_groups:
+            yield from self._tmx.layers[index]
+
+
+# ---------------------------------------------------------------------------
+# Widgets
+# ---------------------------------------------------------------------------
+
+
+class Widget:
+    def __init__(self, rect: Rect) -> None:
+        self.rect = rect
+        self.parent: Panel | None = None
+
+    @property
+    def root(self) -> Panel:
+        if self.parent is not None:
+            return self.parent.root
+        if isinstance(self, Panel):
+            return self
+        raise RuntimeError(f"{self!r} has no parent panel.")
+
+    @property
+    def world(self) -> World:
+        """The world running the scene that owns this widget."""
+        panel: Panel | None = self if isinstance(self, Panel) else self.parent
+        while panel is not None:
+            if panel._world is not None:
+                return panel._world
+            panel = panel.parent
+        raise RuntimeError(f"{self!r} is not attached to a running scene.")
+
+    @property
+    def scene(self) -> Scene:
+        """The scene that owns this widget's panel (e.g. the parent map)."""
+        panel: Panel | None = self if isinstance(self, Panel) else self.parent
+        while panel is not None:
+            if panel._scene is not None:
+                return panel._scene
+            panel = panel.parent
+        raise RuntimeError(f"{self!r} is not attached to a running scene.")
+
+
+_BUTTON_PADDING_X = 28.0
+_BUTTON_PADDING_Y = 16.0
+_BUTTON_RADIUS = 6
+_BUTTON_FILL = Color(255, 255, 255, 46)
+_BUTTON_FILL_SELECTED = Color(255, 255, 255, 112)
+_BUTTON_BORDER = Color(255, 255, 255, 130)
+_BUTTON_BORDER_SELECTED = Color(255, 255, 255, 235)
+
+
+class Button(Widget):
+    def __init__(self, spec: ButtonSpec, rect: Rect, style: TextConfig) -> None:
+        super().__init__(rect)
+        self.spec = spec
+        self.style = style
+        self._label = Text(spec.label, style)
+        self._label_size = self._label.size(default_style=style)
+        self._shadow_style = style.with_color(Color(0, 0, 0, 140))
+        self.selected = False
+        self.hovered = False
+
+    def update(self, world: World) -> None:
+        self.selected = False
+        self.hovered = False
+
+    def draw(self, canvas: Canvas, alpha: float = 1.0) -> None:
+        selected = self.selected or self.hovered
+        fill = _BUTTON_FILL_SELECTED if selected else _BUTTON_FILL
+        border = _BUTTON_BORDER_SELECTED if selected else _BUTTON_BORDER
+        canvas.rect(
+            self.rect,
+            fill.with_alpha(round(fill.a * alpha)),
+            radius=_BUTTON_RADIUS,
+            border_color=border.with_alpha(round(border.a * alpha)),
+            border_width=2 if selected else 1,
+        )
+        pos = Vec2(
+            self.rect.center.x - self._label_size.width / 2,
+            self.rect.center.y - self._label_size.height / 2,
+        )
+        self._label.draw(
+            canvas,
+            pos + Vec2(2, 2),
+            default_style=self._shadow_style,
+            alpha=alpha * 0.8,
+        )
+        self._label.draw(canvas, pos, default_style=self.style, alpha=alpha)
+
+
+class Panel:
+    """A group of buttons laid out inside a region from the TMX loader."""
+
+    ANIMATION_DURATION = 0.22
+    SLIDE_DISTANCE = 30.0
+
+    def __init__(
+        self,
+        loader: WidgetLoader,
+        spec: PanelSpec,
+        *,
+        parent: Panel | None = None,
+        style: TextConfig | None = None,
+        animate: bool | None = None,
+        is_root: bool = False,
+        region: Rect | None = None,
+    ) -> None:
+        self.loader = loader
+        self.spec = spec
+        self.parent = parent
+        self.is_root = is_root
+        self.style = style or config().text
+        self.region = region or loader.rect(spec.name)
+        self.animate = (spec.enter_animation and not is_root) if animate is None else animate
+        self.elapsed = 0.0
+        self._child: Panel | None = None
+        self._world: World | None = None
+        self._scene: Scene | None = None
+        self.buttons: list[Button] = []
+        self.selected = 0
+        self.scroll = 0.0
+        self._scroll_target = 0.0
+        self._build()
+
+    # -- hierarchy ------------------------------------------------------
+    @property
+    def root(self) -> Panel:
+        return self.parent.root if self.parent is not None else self
+
+    @property
+    def ready(self) -> bool:
+        return not self.animate or self.elapsed >= self.ANIMATION_DURATION
+
+    @property
+    def active_panel(self) -> Panel:
+        panel: Panel = self
+        while panel._child is not None:
+            panel = panel._child
+        return panel
+
+    # -- layout ---------------------------------------------------------
+    def _build(self) -> None:
+        widgets = self.spec.widgets
+        region = self.region
+        buttons: list[Button] = []
+        if widgets:
+            if self.spec.direction is ScrollDirection.HORIZONTAL:
+                cell = region.width / len(widgets)
+                for index, spec in enumerate(widgets):
+                    label_size = Text(spec.label, self.style).size(default_style=self.style)
+                    size = spec.size or Size(
+                        label_size.width + _BUTTON_PADDING_X,
+                        min(region.height, label_size.height + _BUTTON_PADDING_Y),
+                    )
+                    x = region.x + index * cell + (cell - size.width) / 2
+                    y = region.y + (region.height - size.height) / 2
+                    button = Button(spec, Rect(x, y, size.width, size.height), self.style)
+                    button.parent = self
+                    buttons.append(button)
+            else:
+                y = region.y
+                content_width = max(1.0, region.width)
+                for spec in widgets:
+                    label_size = Text(spec.label, self.style).size(default_style=self.style)
+                    if spec.size is not None:
+                        size = spec.size
+                    else:
+                        size = Size(
+                            content_width - 24,
+                            label_size.height + _BUTTON_PADDING_Y,
+                        )
+                    x = region.x + (content_width - size.width) / 2
+                    button = Button(spec, Rect(x, y, size.width, size.height), self.style)
+                    button.parent = self
+                    buttons.append(button)
+                    y += size.height + 8
+        self.buttons = buttons
+        if self.buttons:
+            self.selected = min(self.selected, len(self.buttons) - 1)
+        else:
+            self.selected = 0
+        self._update_scroll_target()
+
+    @property
+    def _content_height(self) -> float:
+        if not self.buttons:
+            return 0.0
+        if self.spec.direction is ScrollDirection.HORIZONTAL:
+            return self.region.height
+        return max(b.rect.bottom for b in self.buttons) - self.region.y
+
+    @property
+    def _scrollable(self) -> bool:
+        return (
+            self.spec.direction is ScrollDirection.VERTICAL
+            and self._content_height > self.region.height
+        )
+
+    def _update_scroll_target(self) -> None:
+        if not self._scrollable or not self.buttons:
+            self._scroll_target = 0.0
+            return
+        button = self.buttons[self.selected]
+        top = button.rect.top - self.region.y
+        height = button.rect.height
+        target = clamp(
+            top - (self.region.height - height) / 2,
+            0.0,
+            self._content_height - self.region.height,
+        )
+        self._scroll_target = target
+
+    def _button_rect(self, button: Button) -> Rect:
+        return button.rect.moved(Vec2(0, -self.scroll + self._slide))
+
+    @property
+    def _animation_progress(self) -> float:
+        if not self.animate or self.ANIMATION_DURATION <= 0:
+            return 1.0
+        return clamp(self.elapsed / self.ANIMATION_DURATION, 0.0, 1.0)
+
+    @property
+    def _slide(self) -> float:
+        if not self.animate or self.is_root:
+            return 0.0
+        return (1.0 - ease_out(self._animation_progress)) * self.SLIDE_DISTANCE
+
+    # -- input ----------------------------------------------------------
+    def update(self, dt: float, world: World) -> None:
+        self.elapsed += dt
+        if self._scrollable:
+            self.scroll += (self._scroll_target - self.scroll) * min(1.0, dt * 12.0)
+        if self._child is not None:
+            self._child.update(dt, world)
+
+    def handle(self, event: InputEvent, world: World) -> bool:
+        if not self.ready:
+            return True
+        if self._child is not None:
+            if self._child.ready:
+                self._child.handle(event, world)
+            return True
+        keys = world.config.keys
+        if is_key(event, keys.cancel) and self.parent is not None:
+            self.parent._close_child()
+            return True
+        if is_key(event, keys.confirm):
+            self._activate_selected(world)
+            return True
+        if self.spec.direction is ScrollDirection.HORIZONTAL:
+            previous_key, next_key = keys.left, keys.right
+        else:
+            previous_key, next_key = keys.up, keys.down
+        if is_key(event, previous_key):
+            self._move_selection(-1, world)
+            return True
+        if is_key(event, next_key):
+            self._move_selection(1, world)
+            return True
+        if isinstance(event, MouseMove):
+            hovered = self._button_at(event.pos)
+            if hovered is not None:
+                self.selected = hovered
+                self._update_scroll_target()
+            return True
+        if isinstance(event, MouseDown) and event.button == 1:
+            hovered = self._button_at(event.pos)
+            if hovered is not None:
+                self.selected = hovered
+                self._update_scroll_target()
+                self._activate_selected(world)
+                return True
+            return True
+        return False
+
+    def _button_at(self, pos: Vec2) -> int | None:
+        if not self.region.contains(pos):
+            return None
+        for index, button in enumerate(self.buttons):
+            if self._button_rect(button).contains(pos):
+                return index
+        return None
+
+    def _move_selection(self, step: int, world: World) -> None:
+        if not self.buttons:
+            return
+        count = len(self.buttons)
+        target = self.selected + step
+        if target < 0 or target >= count:
+            if not self.spec.loop:
+                return
+            target %= count
+        self.selected = target
+        self._update_scroll_target()
+
+    def _activate_selected(self, world: World) -> None:
+        if not self.buttons:
+            return
+        button = self.buttons[self.selected]
+        result = (
+            button.spec.on_click(button, world.state)
+            if button.spec.on_click is not None
+            else None
+        )
+        self._apply_result(result, button, world)
+
+    def _apply_result(self, result: Any, button: Button, world: World) -> None:
+        match result:
+            case None:
+                return
+            case AddChildWidget(spec=spec):
+                self._child = Panel(
+                    self.loader,
+                    spec,
+                    parent=self,
+                    style=self.style,
+                    animate=spec.enter_animation,
+                )
+            case ReplaceWidget(spec=spec, target=target):
+                for index, candidate in enumerate(self.buttons):
+                    if candidate is target:
+                        widgets = list(self.spec.widgets)
+                        widgets[index] = spec
+                        self.spec = replace(self.spec, widgets=tuple(widgets))
+                        self._build()
+                        break
+            case GoTo(factory=factory):
+                world.go(factory)
+            case QuitGame():
+                world.quit()
+            case _:
+                raise TypeError(
+                    f"Button callback returned unsupported result {result!r}."
+                )
+
+    def _close_child(self) -> None:
+        self._child = None
+
+    def _bind_context(self, world: World, scene: Scene) -> None:
+        self._world = world
+        self._scene = scene
+
+    # -- drawing --------------------------------------------------------
+    def draw(self, canvas: Canvas, world: World) -> None:
+        alpha = ease_out(self._animation_progress) if self.animate else 1.0
+        offset_y = self._slide if self.animate else 0.0
+        clip = canvas.clip(self.region) if self._scrollable else nullcontext()
+        with clip:
+            for index, button in enumerate(self.buttons):
+                rect = button.rect.moved(Vec2(0, offset_y - self.scroll))
+                if self.spec.direction is ScrollDirection.VERTICAL and (
+                    rect.bottom <= self.region.top or rect.top >= self.region.bottom
+                ):
+                    continue
+                original = button.rect
+                button.rect = rect
+                button.selected = index == self.selected
+                try:
+                    button.draw(canvas, alpha=alpha)
+                finally:
+                    button.rect = original
+        if self._child is not None:
+            self._child.draw(canvas, world)
+
+
+class PanelScene(Scene):
+    """A scene whose whole content is one root :class:`Panel`."""
+
+    def __init__(self, panel: Panel, background: Drawing | None = None) -> None:
+        self.panel = panel
+        self.background = background
+
+    def enter(self, world: World) -> None:
+        self.panel.is_root = True
+        self.panel.animate = False
+        self.panel._bind_context(world, self)
+
+    def update(self, dt: float, world: World) -> None:
+        self.panel.update(dt, world)
+
+    def handle(self, event: InputEvent, world: World) -> None:
+        self.panel.handle(event, world)
+
+    def draw(self, canvas: Canvas, world: World) -> None:
+        if self.background is not None:
+            self.background.blit(canvas, Vec2(0, 0))
+        self.panel.draw(canvas, world)
+
+
+class MenuOverlay(Scene):
+    """In-game menu drawn over a blurred snapshot of the parent scene."""
+
+    def __init__(self, parent: Scene, config: MenuConfig) -> None:
+        self.parent_scene = parent
+        self.menu_config = config
+        self.loader = WidgetLoader(config.tmx)
+        self.panel = Panel(
+            self.loader,
+            config.build(),
+            animate=True,
+            is_root=True,
+        )
+        self.panel.animate = True
+        self._backdrop: Surface | None = None
+        self.panel.ANIMATION_DURATION = max(0.0, config.enter_duration)
+
+    def enter(self, world: World) -> None:
+        self.panel._bind_context(world, self.parent_scene)
+
+    def draw_backdrop(self, canvas: Canvas, world: World) -> None:
+        if self._backdrop is None:
+            w, h = canvas.size.as_int
+            surface = Surface((max(1, w), max(1, h)))
+            parent_canvas = Canvas(surface)
+            parent_canvas.fill(world.config.window.background)
+            self.parent_scene.draw(parent_canvas, world)
+            if self.menu_config.blur:
+                surface = blur_surface(surface, 10)
+            # Bake the dim into the cached backdrop once instead of blending a
+            # full-screen translucent rect on every frame.
+            Canvas(surface).rect(Rect(0, 0, w, h), self.menu_config.dim)
+            self._backdrop = surface
+        canvas.blit(self._backdrop, Vec2(0, 0))
+
+    def update(self, dt: float, world: World) -> None:
+        self.panel.update(dt, world)
+
+    def handle(self, event: InputEvent, world: World) -> None:
+        if (
+            self.panel._child is None
+            and self.panel.ready
+            and is_key(event, world.config.keys.menu)
+        ):
+            world.pop_scene()
+            return
+        self.panel.handle(event, world)
+
+    def draw(self, canvas: Canvas, world: World) -> None:
+        self.draw_backdrop(canvas, world)
+        self.panel.draw(canvas, world)

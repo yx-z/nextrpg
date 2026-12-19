@@ -1,38 +1,34 @@
+"""Messages, NPCs and a save-persisted story for the interior map."""
+
 from dataclasses import dataclass
-from functools import cached_property
-from typing import Literal, Self, override
+from typing import Any, Literal
 
 from example.scene.character import create_character_drawing
-from example.scene.scene_common import (
-    AUDIO_DIR,
-    TMX_DIR,
-    alert_sound,
-)
+from example.scene.scene_common import AUDIO_DIR, TMX_DIR, alert_sound
 from nextrpg import (
     DISMISS_EVENT,
     AvatarPosition,
     Color,
-    EventfulScene,
     EventSpec,
     GameState,
-    Height,
-    LoadFromSave,
     MapMove,
     MapSpec,
     MusicSpec,
     NpcEventStartMode,
-    NpcOnScreen,
     NpcSpec,
-    PlayerOnScreen,
     PlayerSpec,
     Text,
     config,
     cutscene,
+    map_scene,
+    savable,
+    story,
 )
 
 
+@map_scene("interior")
 def interior_scene(player: PlayerSpec, state: GameState) -> MapSpec:
-    # Local import to avoid circular dependency.
+    # Local import to avoid a circular import between the two maps.
     from example.scene.exterior_scene import exterior_scene
 
     return MapSpec(
@@ -59,16 +55,12 @@ def greet_npc(file: str, name: str) -> NpcSpec:
     )
 
 
-def enter_room(
-    player: PlayerOnScreen,
-    npc: NpcOnScreen,
-    scene: EventfulScene,
-    state: GameState,
-) -> Literal[DISMISS_EVENT]:
-    # Load and play a sound.
+@story
+def enter_room(player, npc, scene, state) -> Literal[DISMISS_EVENT]:
+    # Sound effect triggered by the story.
     alert_sound().play()
 
-    # A message on screen.
+    # Messages on screen.
     scene: "You've entered this room!"
     # Testing Chinese characters.
     scene: "中文测试!"
@@ -77,45 +69,27 @@ def enter_room(
     return DISMISS_EVENT
 
 
+@savable("example.stateful_greet")
 @dataclass
-class StatefulGreet(LoadFromSave[int]):
-    """
-    An example of how to persist state across NPC events & game save.
-    """
+class StatefulGreet:
+    """Example of persisting state across NPC events and game saves."""
 
     count: int = 1
 
-    @override
-    @cached_property
-    def save_data_this_class(self) -> int:
-        return self.count
-
-    @override
-    @classmethod
-    def load_this_class_from_save(cls, data: int) -> Self:
-        return cls(data)
-
-    # Decorator to add a widescreen/cutscene effect when the event is triggered.
+    # Adds widescreen/cutscene bars while this story runs.
     @cutscene
-    def __call__(
-        self,
-        player: PlayerOnScreen,
-        npc: NpcOnScreen,
-        scene: EventfulScene,
-        state: GameState,
-    ) -> Self:
-        cfg = config().event.say_event.text_config
-        # Customized text color/font config.
-        # fmt: off
-        scene["Interior Scene"]: Text("Greetings!", cfg.with_font_size(Height(40))) + Text(
-        """This is...
-        a sample """, cfg) + Text("nextrpg event", cfg.with_color(Color(128, 0, 255)))
-        # fmt: on
+    def __call__(self, player, npc, scene, state) -> Any:
+        cfg = config().say.text_style
+        scene["Interior Scene"]: (  # noqa: B032 - DSL dialogue annotation
+            Text("Greetings!", cfg.with_size(40))
+            + Text("This is...\n a sample ", cfg)
+            + Text("nextrpg event", cfg.with_color(Color(128, 0, 255)))
+        )
 
         npc: "Nice to meet you! What's your name?"
-        # Supply arguments via brackets.
-        player[AvatarPosition.RIGHT]: f"Hello {npc.name}! I am {player.name}."
+        # Supply options via brackets (here: place the avatar on the right).
+        player[AvatarPosition.RIGHT]: f"Hello {npc.name}! I am {player.name}."  # noqa: B032 - DSL annotation
         npc: f"Hi! We've met {self.count} time(s)!"
 
-        # State change.
+        # State change saved with the game.
         self.count += 1
