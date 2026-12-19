@@ -12,13 +12,12 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
-import pygame
-
 from nextrpg.audio import Audio
 from nextrpg.color import Color
 from nextrpg.config import Config
 from nextrpg.drawing import Canvas, Text, clear_scaled_cache
 from nextrpg.geometry import Rect, Vec2
+from nextrpg.gpu import Surface
 from nextrpg.input import InputEvent, QuitRequested, is_key
 
 if TYPE_CHECKING:
@@ -101,7 +100,7 @@ class World:
         *,
         config: Config | None = None,
         state: GameState | None = None,
-        screen: pygame.Surface | None = None,
+        screen: Surface | None = None,
         render_scale: float = 1.0,
         audio: Audio | None = None,
         fps: float = 60.0,

@@ -170,11 +170,11 @@ from nextrpg.widgets import (
 
 
 def clear_caches() -> None:
-    """Drop cached fonts, surfaces, text layouts, tile maps and widget TMX.
+    """Drop cached fonts, GPU textures, text layouts, tile maps and widget TMX.
 
-    :meth:`Game.close` calls this after ``pygame.quit()``. Call it yourself
-    after quitting pygame manually if you keep using nextrpg in the same
-    process (fonts and display-format surfaces are invalidated by the quit).
+    :meth:`Game.close` calls this when its window (and OpenGL context) closes.
+    Call it yourself after destroying your own context if you keep using
+    nextrpg in the same process.
     """
     from nextrpg.drawing import clear_caches as _clear_drawing_caches
     from nextrpg.map import clear_tilemap_cache

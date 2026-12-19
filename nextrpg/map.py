@@ -15,11 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import pygame
-from pygame import SRCALPHA, Surface
-from pytmx import load_pygame
-from pytmx.pytmx import TiledMap, TiledObject
-
+from nextrpg import gpu
 from nextrpg.audio import MusicSpec
 from nextrpg.character import (
     Character,
@@ -43,6 +39,7 @@ from nextrpg.geometry import (
 )
 from nextrpg.input import InputEvent, KeyDown, KeyUp, is_key
 from nextrpg.story import DISMISS_EVENT, Say, StoryRunner
+from nextrpg.tmx import TiledMap, TiledObject, load_tmx
 from nextrpg.widgets import MenuOverlay
 
 logger = logging.getLogger("nextrpg.map")
@@ -139,7 +136,7 @@ class _TileSprite:
 
 @dataclass
 class _BackgroundLayer:
-    surface: Surface | None
+    surface: gpu.Surface | None
     animated: list[_TileSprite]
 
 
@@ -148,7 +145,8 @@ class TileMap:
 
     def __init__(self, path: Path | str, config: MapConfig | None = None) -> None:
         self.path = Path(path)
-        tmx = load_pygame(str(self.path))
+        resolved = self.path.resolve()
+        tmx = load_tmx(str(resolved), resolved.stat().st_mtime)
         self.tmx: TiledMap = tmx
         self.tile_width = tmx.tilewidth
         self.tile_height = tmx.tileheight
@@ -223,11 +221,11 @@ class TileMap:
                             self.above_tiles.append(sprite)
             if kind == "background":
                 if static_tiles:
-                    surface = Surface((int(self.width), int(self.height)), SRCALPHA)
+                    surface = gpu.Surface((int(self.width), int(self.height)))
+                    gpu.clear(surface, (0, 0, 0, 0))
+                    tile_canvas = Canvas(surface)
                     for pos, drawing in static_tiles:
-                        surface.blit(drawing.surface, (round(pos.x), round(pos.y)))
-                    if pygame.display.get_surface() is not None:
-                        surface = surface.convert_alpha()
+                        drawing.blit(tile_canvas, pos)
                 else:
                     surface = None
                 self.background_layers.append(_BackgroundLayer(surface, animated_tiles))

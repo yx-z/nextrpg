@@ -1,8 +1,8 @@
 from itertools import pairwise
+from math import erf, sqrt
 
-import pygame
 import pytest
-from pygame import SRCALPHA, Surface
+from PIL import Image, ImageDraw
 
 from nextrpg import (
     Anchor,
@@ -23,14 +23,15 @@ from nextrpg import (
     encode,
 )
 from nextrpg.drawing import Canvas
+from nextrpg.gpu import Surface
 
 
 def _image(tmp_path, name="img.png", size=(32, 16), color=(200, 10, 10, 255)):
-    surface = Surface(size, SRCALPHA)
-    surface.fill(color)
-    surface.fill((0, 0, 0, 255), pygame.Rect(0, 0, 4, 4))
+    image = Image.new("RGBA", size, color)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, 3, 3), fill=(0, 0, 0, 255))
     path = tmp_path / name
-    pygame.image.save(surface, path)
+    image.save(path)
     return path
 
 
@@ -61,9 +62,9 @@ def test_drawing_scale_flip_alpha_are_new_objects(tmp_path):
     flipped = drawing.flip(horizontal=True)
     assert flipped.surface.get_at((0, 0)) == drawing.surface.get_at((31, 0))
     faded = drawing.with_alpha(0.5)
-    target = Surface((32, 16), SRCALPHA)
+    target = Surface((32, 16))
     faded.blit(Canvas(target), Vec2(0, 0))
-    assert target.get_at((10, 10))[3] == 128
+    assert 120 <= target.get_at((10, 10))[3] <= 136
     assert faded is not drawing
 
 
@@ -76,7 +77,7 @@ def test_drawing_from_surface_cannot_be_saved():
 def test_drawing_blit_anchor_and_canvas(tmp_path):
     path = _image(tmp_path, size=(16, 16), color=(10, 200, 10, 255))
     drawing = Drawing(path)
-    surface = Surface((64, 64), SRCALPHA)
+    surface = Surface((64, 64))
     canvas = Canvas(surface)
     drawing.blit(canvas, Vec2(32, 32))
     assert surface.get_at((42, 42))[:3] == (10, 200, 10)
@@ -86,15 +87,19 @@ def test_drawing_blit_anchor_and_canvas(tmp_path):
     assert surface.get_at((42, 10))[3] == 0
 
 
-def test_canvas_primitives(tmp_path):
-    surface = Surface((80, 60), SRCALPHA)
+def _close(a: int, b: int, tol: int = 2) -> bool:
+    return abs(a - b) <= tol
+
+
+def test_canvas_primitives():
+    surface = Surface((80, 60))
     canvas = Canvas(surface)
     canvas.fill(Color(0, 0, 0, 255))
     assert canvas.size == Size(80, 60)
     canvas.rect(Rect(0, 0, 20, 20), Color(255, 0, 0))
     assert surface.get_at((5, 5))[:3] == (255, 0, 0)
     canvas.rect(Rect(30, 0, 20, 20), Color(255, 255, 255, 100))
-    assert surface.get_at((35, 5))[:3] == (100, 100, 100)
+    assert _close(surface.get_at((35, 5))[0], 100)
     canvas.rect(Rect(0, 30, 20, 20), Color(0, 0, 0), border_color=Color(0, 0, 255), border_width=2)
     assert surface.get_at((0, 30))[:3] == (0, 0, 255)
     assert surface.get_at((10, 40))[:3] == (0, 0, 0)
@@ -121,39 +126,35 @@ def test_blur_surface_keeps_size(screen):
 
 
 def test_blur_surface_is_gaussian_like_and_invariant_to_input():
-    surface = Surface((240, 120)).convert()
-    surface.fill((0, 0, 0))
-    surface.fill((255, 255, 255), pygame.Rect(80, 20, 80, 80))
+    surface = Surface((240, 120))
+    surface.fill((0, 0, 0, 255))
+    surface.fill((255, 255, 255, 255), Rect(80, 20, 80, 80))
     blurred = blur_surface(surface, 8)
     assert blurred is not surface
     assert surface.get_at((80, 20))[:3] == (255, 255, 255)
     assert blurred.get_size() == (240, 120)
     # A hard black/white edge becomes a smooth monotonic ramp: no step bigger
-    # than ~5% of full scale per pixel (the old down/up scale gave one big step).
+    # than ~5% of full scale per pixel.
     ramp = [blurred.get_at((x, 60)).r for x in range(64, 100)]
     assert ramp[0] < 20 and ramp[-1] > 235
     assert all(b >= a for a, b in pairwise(ramp))
-    assert max(b - a for a, b in pairwise(ramp)) <= 20
-    # On pygame-ce the result tracks a true Gaussian closely.
-    if hasattr(pygame.transform, "gaussian_blur"):
-        reference = pygame.transform.gaussian_blur(surface, 8)
-        total = 0
-        count = 0
-        for y in range(0, 120, 4):
-            for x in range(0, 240, 4):
-                for channel in range(3):
-                    total += abs(blurred.get_at((x, y))[channel] - reference.get_at((x, y))[channel])
-                    count += 1
-        assert total / count < 4.0
+    # For sigma = radius / 2 = 4 the steepest Gaussian edge slope is
+    # 255 / (sigma * sqrt(2*pi)) ~= 25.4 per pixel.
+    assert max(b - a for a, b in pairwise(ramp)) <= 28
+    # The profile matches an analytical Gaussian edge (sigma = radius / 2):
+    # 255 * 0.5 * (1 + erf((x + 0.5 - 80) / (sigma * sqrt(2)))).
+    sigma = 4.0
+    for x in range(68, 94):
+        expected = 255.0 * 0.5 * (1.0 + erf((x + 0.5 - 80.0) / (sigma * sqrt(2.0))))
+        assert abs(blurred.get_at((x, 60)).r - expected) <= 8
 
 
 def test_blur_surface_handles_large_frames_and_zero_radius():
-    surface = Surface((1280, 800)).convert()
-    surface.fill((0, 0, 0))
-    surface.fill((255, 255, 255), pygame.Rect(500, 300, 280, 200))
+    surface = Surface((1280, 800))
+    surface.fill((0, 0, 0, 255))
+    surface.fill((255, 255, 255, 255), Rect(500, 300, 280, 200))
     blurred = blur_surface(surface, 12)
     assert blurred.get_size() == (1280, 800)
-    # Half-resolution path still blurs the shape's edge smoothly.
     edge = [blurred.get_at((x, 400)).r for x in range(480, 520)]
     assert edge[0] < 30 and edge[-1] > 225
     assert max(b - a for a, b in pairwise(edge)) <= 20
@@ -179,7 +180,7 @@ def test_text_plain_layout_and_cjk():
 def test_text_rich_runs_and_inline_drawing():
     cfg = TextConfig(size=20)
     style = cfg.with_color(Color(255, 0, 0))
-    drawing = Drawing(Surface((16, 16), SRCALPHA))
+    drawing = Drawing(Surface((16, 16)))
     rich = Text("a", style) + drawing + Text("b", cfg)
     assert rich.plain_text == "ab"
     assert len(rich.runs) == 3
@@ -192,7 +193,7 @@ def test_text_rich_runs_and_inline_drawing():
 
 def test_text_draw_reveal_and_alpha():
     cfg = TextConfig(size=24)
-    surface = Surface((300, 80), SRCALPHA)
+    surface = Surface((300, 80))
     canvas = Canvas(surface)
     text = Text("Hello world", cfg)
     text.draw(canvas, Vec2(4, 4), default_style=cfg, reveal=3)
@@ -216,12 +217,13 @@ def test_text_draw_reveal_and_alpha():
 
 
 def _rpg_sheet(tmp_path):
-    sheet = Surface((144, 384), SRCALPHA)
+    image = Image.new("RGBA", (144, 384), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
     colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
     for row in range(4):
-        sheet.fill((*colors[row], 255), pygame.Rect(0, row * 96, 144, 96))
+        draw.rectangle((0, row * 96, 143, row * 96 + 95), fill=(*colors[row], 255))
     path = tmp_path / "sheet.png"
-    pygame.image.save(sheet, path)
+    image.save(path)
     return path
 
 
@@ -239,7 +241,6 @@ def test_rpg_maker_character_drawing_frames_and_rows(tmp_path):
     assert drawing.frame(Direction.LEFT, 0).surface.get_at((5, 5))[:3] == (0, 255, 0)
     assert drawing.frame(Direction.RIGHT, 0).surface.get_at((5, 5))[:3] == (0, 0, 255)
     assert drawing.frame(Direction.UP, 0).surface.get_at((5, 5))[:3] == (255, 255, 0)
-    # Walk frame 0 is the idle middle column, matching frame 2.
     restored = decode(encode(drawing))
     assert isinstance(restored, RpgMakerCharacterDrawing)
     assert restored.size == Size(28, 76)
@@ -247,22 +248,21 @@ def test_rpg_maker_character_drawing_frames_and_rows(tmp_path):
 
 
 def test_canvas_blit_alpha_restores_source_and_supports_area():
-    source = Surface((8, 8), SRCALPHA)
+    source = Surface((8, 8))
     source.fill((200, 100, 50, 255))
     source.set_alpha(128)
-    target = Surface((16, 16), SRCALPHA)
+    target = Surface((16, 16))
     canvas = Canvas(target)
     canvas.blit(source, Vec2(0, 0), alpha=0.25)
     # The per-surface alpha is restored after the translucent blit.
     assert source.get_alpha() == 128
     # ``alpha`` composes multiplicatively with the source's own alpha:
-    # 128/255 * 0.25 ≈ 0.125 coverage instead of overriding it to 0.25.
+    # 128/255 * 0.25 ~= 0.125 coverage instead of overriding it to 0.25.
     assert 26 <= target.get_at((2, 2))[3] <= 38
-    assert target.get_at((2, 2))[:3] == (200, 100, 50)
+    pixel = target.get_at((2, 2))
+    assert all(abs(a - b) <= 6 for a, b in zip(pixel[:3], (200, 100, 50)))
 
-    # A later opaque blit still uses the source's own alpha (128), proving the
-    # 0.25 fade did not leak onto the shared surface.
-    own_alpha = Surface((16, 16), SRCALPHA)
+    own_alpha = Surface((16, 16))
     Canvas(own_alpha).blit(source, Vec2(0, 0))
     assert 120 <= own_alpha.get_at((2, 2))[3] <= 136
     assert source.get_alpha() == 128
@@ -274,30 +274,29 @@ def test_canvas_blit_alpha_restores_source_and_supports_area():
     assert source.get_alpha() == 128
 
     # ``area`` selects a source sub-rectangle placed at ``position``.
-    big = Surface((8, 8), SRCALPHA)
+    big = Surface((8, 8))
     big.fill((10, 20, 30, 255))
-    big.fill((250, 240, 230, 255), pygame.Rect(4, 4, 4, 4))
-    opaque_target = Surface((16, 16), SRCALPHA)
+    big.fill((250, 240, 230, 255), Rect(4, 4, 4, 4))
+    opaque_target = Surface((16, 16))
     Canvas(opaque_target).blit(big, Vec2(2, 2), area=Rect(4, 4, 4, 4))
     assert opaque_target.get_at((2, 2))[:3] == (250, 240, 230)
     assert opaque_target.get_at((5, 5))[:3] == (250, 240, 230)
     assert opaque_target.get_at((1, 1))[3] == 0
     assert opaque_target.get_at((6, 6))[3] == 0
 
-    # Translucent + area blit fades the copied region and restores alpha.
     big.set_alpha(255)
-    faded_target = Surface((16, 16), SRCALPHA)
+    faded_target = Surface((16, 16))
     Canvas(faded_target).blit(
         big, Vec2(2, 2), area=Rect(4, 4, 4, 4), alpha=0.5
     )
-    assert big.get_alpha() == 255
+    assert big.get_alpha() in (None, 255)
     assert 120 <= faded_target.get_at((3, 3))[3] <= 136
     assert faded_target.get_at((1, 1))[3] == 0
 
 
 def test_canvas_scale_maps_logical_coordinates_and_rasters_text_natively():
     from nextrpg import clear_caches
-    from nextrpg.drawing import _render_text, _scaled_cache, clear_scaled_cache
+    from nextrpg.drawing import _render_text
 
     clear_caches()
     surface = Surface((64, 36))
@@ -312,36 +311,36 @@ def test_canvas_scale_maps_logical_coordinates_and_rasters_text_natively():
     assert surface.get_at((22, 18))[:3] == (255, 0, 0)
     assert surface.get_at((25, 9))[:3] == (0, 0, 0)
 
-    # Blitted images are scaled in logical coordinates and cached per scale.
+    # Blitted images are scaled in logical coordinates.
     image = Surface((4, 4))
     image.fill((0, 255, 0))
     canvas.blit(image, Vec2(16, 2))
     assert surface.get_at((32, 4))[:3] == (0, 255, 0)
     assert surface.get_at((39, 11))[:3] == (0, 255, 0)
     assert surface.get_at((40, 12))[:3] == (0, 0, 0)
-    assert image in _scaled_cache
 
-    # Clipping rects are mapped into physical pixels too.
+    # Clipping rects are mapped into physical pixels too and restored after.
     with canvas.clip(Rect(0, 0, 4, 4)):
-        assert surface.get_clip() == pygame.Rect(0, 0, 8, 8)
-    assert surface.get_clip() == pygame.Rect(0, 0, 64, 36)
+        canvas.rect(Rect(0, 0, 32, 18), Color(0, 0, 255))
+    assert surface.get_at((2, 2))[:3] == (0, 0, 255)
+    assert surface.get_at((12, 12))[:3] != (0, 0, 255)
 
     # Glyphs are rasterized at style.size * scale instead of upsampled.
     style = TextConfig(font="Arial", size=12, color=Color(255, 255, 255))
     small = _render_text("Menu", style)
     large = _render_text("Menu", style, 2.0)
-    assert abs(large.get_height() - 2 * small.get_height()) <= 2
-    assert abs(large.get_width() - 2 * small.get_width()) <= 3
+    assert abs(large.height - 2 * small.height) <= 2
+    assert abs(large.width - 2 * small.width) <= 3
 
-    clear_scaled_cache()
-    assert len(_scaled_cache) == 0
+    clear_caches()
+    assert _render_text.cache_info().currsize == 0
 
 
 def test_hi_res_drawing_uses_logical_size_and_draws_at_display_size():
     from nextrpg import clear_caches
 
     clear_caches()
-    # A 16x16 pixel artwork representing a 8x8 logical box (a "@2x" asset).
+    # A 16x16 pixel artwork representing an 8x8 logical box (a "@2x" asset).
     source = Surface((16, 16))
     source.fill((200, 0, 0))
     drawing = Drawing(source, logical_size=Size(8, 8))
@@ -373,9 +372,9 @@ def test_hi_res_drawing_crop_and_save_roundtrip(tmp_path):
     clear_caches()
     big = Surface((16, 16))
     big.fill((10, 20, 30))
-    big.fill((90, 180, 220), pygame.Rect(8, 0, 8, 16))
+    big.fill((90, 180, 220), Rect(8, 0, 8, 16))
     path = tmp_path / "art@2x.png"
-    pygame.image.save(big, path)
+    big.save(path)
 
     drawing = Drawing(path, logical_size=Size(8, 8))
     assert drawing.surface.get_size() == (16, 16)
@@ -392,7 +391,7 @@ def test_hi_res_drawing_crop_and_save_roundtrip(tmp_path):
     assert restored.size == Size(8, 8)
     assert restored.surface.get_size() == (16, 16)
     plain_path = tmp_path / "plain.png"
-    pygame.image.save(big, plain_path)
+    big.save(plain_path)
     assert "logical_size" not in Drawing(plain_path).to_save()
 
 
@@ -404,12 +403,11 @@ def test_alpha_blit_multiplies_existing_surface_alpha():
     source = Surface((4, 4))
     source.fill((255, 255, 255))
     source.set_alpha(200)
-    # Final coverage should be 200/255 * 0.5 ≈ 0.39, not 0.5 overwriting 200.
+    # Final coverage should be 200/255 * 0.5 ~= 0.39, not 0.5 overwriting 200.
     Canvas(target).blit(source, Vec2(0, 2), alpha=0.5)
     assert 92 <= target.get_at((0, 2))[0] <= 108
-    assert source.get_alpha() == 200  # restored after the blit
+    assert source.get_alpha() == 200
 
-    # Without a prior per-surface alpha the plain alpha still applies.
     plain = Surface((4, 4))
     plain.fill((255, 255, 255))
     target.fill((0, 0, 0))
@@ -417,18 +415,18 @@ def test_alpha_blit_multiplies_existing_surface_alpha():
     assert 120 <= target.get_at((0, 2))[0] <= 136
 
 
-def test_get_font_resolves_real_bold_face_like_sysfont():
-    from nextrpg.drawing import get_font
+def test_font_resolution_uses_real_bold_face():
+    from nextrpg.drawing import _font_file, _pil_font
 
-    family = "Microsoft JhengHei"
-    for bold in (False, True):
-        ours = get_font(family, 20, bold, False)
-        reference = pygame.font.SysFont(family, 20, bold, False)
-        assert pygame.image.tobytes(
-            ours.render("start", True, (255, 255, 255)), "RGBA"
-        ) == pygame.image.tobytes(
-            reference.render("start", True, (255, 255, 255)), "RGBA"
-        )
+    regular = _font_file("Arial", False, False)
+    bold = _font_file("Arial", True, False)
+    italic = _font_file("Arial", False, True)
+    assert regular is not None
+    # Different faces resolve to different font files where available.
+    assert bold is not None and bold != regular
+    assert italic is not None and italic != regular
+    font = _pil_font("Arial", 20, True, False)
+    assert font.getlength("start") > 0
 
 
 def test_text_equality_hash_and_shared_layout_cache():
@@ -447,32 +445,30 @@ def test_text_equality_hash_and_shared_layout_cache():
     assert a != "hello"
 
 
-def test_translucent_rect_uses_cached_shape_layer_and_clear_caches():
-    from nextrpg import clear_caches
-    from nextrpg.drawing import _shape_layer
+def test_translucent_rect_is_stable_and_clear_caches_resets_caches():
+    from nextrpg import clear_caches, drawing
 
     clear_caches()
-    surface = Surface((64, 64), SRCALPHA)
+    surface = Surface((64, 64))
     canvas = Canvas(surface)
     rect = Rect(4, 4, 20, 20)
     color = Color(10, 20, 30, 128)
     canvas.rect(rect, color, radius=4)
-    assert _shape_layer.cache_info().currsize == 1
     first_pixel = surface.get_at((10, 10))
     surface.fill((0, 0, 0, 0))
     canvas.rect(rect, color, radius=4)
-    info = _shape_layer.cache_info()
-    assert info.currsize == 1
-    assert info.hits >= 1
     assert surface.get_at((10, 10)) == first_pixel
 
-    # Layers larger than the cache area cap are rendered directly.
-    big = Surface((500, 500), SRCALPHA)
-    Canvas(big).rect(Rect(0, 0, 500, 500), Color(0, 0, 0, 128))
-    assert _shape_layer.cache_info().currsize == 1
-
+    drawing._render_text("cache", TextConfig())
+    Text("cache", TextConfig()).layout(None, TextConfig())
+    assert drawing._render_text.cache_info().currsize > 0
+    assert drawing._layout.cache_info().currsize > 0
     clear_caches()
-    assert _shape_layer.cache_info().currsize == 0
+    assert drawing._load_surface.cache_info().currsize == 0
+    assert drawing._render_text.cache_info().currsize == 0
+    assert drawing._layout.cache_info().currsize == 0
+    assert drawing._pil_font.cache_info().currsize == 0
+    assert drawing._font_file.cache_info().currsize == 0
 
 
 def test_static_character_drawing_roundtrip(tmp_path):

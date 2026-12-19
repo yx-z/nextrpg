@@ -1,26 +1,40 @@
-"""Panels, buttons, Tiled-driven widget layout and the in-game menu overlay."""
+"""Panels, buttons, Tiled-driven widget layout and the in-game menu overlay.
+
+Callers describe a menu declaratively::
+
+    PanelSpec(
+        "buttons",
+        direction=ScrollDirection.HORIZONTAL,
+        widgets=(
+            ButtonSpec("start", GoTo(start_game)),   # action value ...
+            ButtonSpec("exit", QuitGame()),          # ... or a callback
+        ),
+    )
+
+A button's ``on_click`` may be a ready-made action (:class:`GoTo`,
+:class:`AddChildWidget`, :class:`ReplaceWidget`, :class:`QuitGame`), a
+callback taking ``(button, state)`` (or fewer arguments if unused), or None.
+"""
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum, auto
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import pygame
-from pygame import Surface
-from pytmx import load_pygame
-from pytmx.pytmx import TiledImageLayer
-
+from nextrpg import gpu
 from nextrpg.color import Color
 from nextrpg.config import MenuConfig, TextConfig
 from nextrpg.drawing import Canvas, Drawing, Text, blur_surface
 from nextrpg.engine import Scene, SceneFactory, World
 from nextrpg.geometry import Rect, Size, Vec2, clamp, ease_out
+from nextrpg.gpu import Surface
 from nextrpg.input import InputEvent, MouseDown, MouseMove, is_key
+from nextrpg.tmx import TiledImageLayer, load_tmx
 
 
 class ScrollDirection(Enum):
@@ -30,8 +44,10 @@ class ScrollDirection(Enum):
 
 @dataclass(frozen=True, slots=True)
 class ButtonSpec:
+    """One button. ``on_click`` is an action value or a click callback."""
+
     label: str
-    on_click: Callable[[Button, Any], Any] | None = None
+    on_click: Any = None
     size: Size | None = None
 
     def with_label(self, label: str) -> ButtonSpec:
@@ -48,29 +64,66 @@ class PanelSpec:
     loop: bool = True
     enter_animation: bool = True
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.widgets, tuple):
+            object.__setattr__(self, "widgets", tuple(self.widgets))
+
 
 # -- actions returned by button callbacks ------------------------------------
 
 
 @dataclass(frozen=True)
 class AddChildWidget:
+    """Open ``spec`` as a child panel (closed again with the cancel key)."""
+
     spec: PanelSpec
 
 
 @dataclass(frozen=True)
 class ReplaceWidget:
+    """Swap the clicked button (or ``target``) for a new :class:`ButtonSpec`."""
+
     spec: ButtonSpec
-    target: Button
+    target: Button | None = None
 
 
 @dataclass(frozen=True)
 class GoTo:
-    factory: SceneFactory
+    """Leave the current scene, fading to ``factory`` (or an existing scene)."""
+
+    factory: SceneFactory | Scene
 
 
 @dataclass(frozen=True)
 class QuitGame:
-    pass
+    """Stop the game."""
+
+
+_ACTIONS = (AddChildWidget, ReplaceWidget, GoTo, QuitGame)
+
+
+def _callback_args(handler: Callable[..., Any], button: Button, state: Any) -> tuple[Any, ...]:
+    """Arguments to pass to a click callback: ``()`` / ``(button)`` / ``(button, state)``."""
+    try:
+        signature = inspect.signature(handler)
+    except (TypeError, ValueError):
+        return (button, state)
+    parameters = list(signature.parameters.values())
+    if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters):
+        return (button, state)
+    positional = [
+        p
+        for p in parameters
+        if p.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    required = [p for p in positional if p.default is inspect.Parameter.empty]
+    count = len(required) if required else len(positional)
+    if count <= 0:
+        return ()
+    if count == 1:
+        return (button,)
+    return (button, state)
 
 
 # ---------------------------------------------------------------------------
@@ -78,14 +131,9 @@ class QuitGame:
 # ---------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=32)
-def _load_tmx(path: str, mtime: float) -> Any:
-    return load_pygame(path)
-
-
 def clear_widget_cache() -> None:
     """Drop cached widget TMX files (see :func:`nextrpg.clear_caches`)."""
-    _load_tmx.cache_clear()
+    load_tmx.cache_clear()
 
 
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
@@ -109,11 +157,18 @@ def _hi_res_source(path: Path) -> Path | None:
 def _layer_drawing(layer: TiledImageLayer, base_dir: Path) -> Drawing:
     source = getattr(layer, "source", None)
     if source:
-        hi_res = _hi_res_source(base_dir / source)
+        path = base_dir / source
+        hi_res = _hi_res_source(path)
         if hi_res is not None:
-            width, height = layer.image.get_size()
+            image = layer.image
+            width, height = image.size
             return Drawing(hi_res, logical_size=Size(width, height))
-    return Drawing(layer.image)
+        if path.is_file():
+            return Drawing(path)
+    image = layer.image
+    if image is None:
+        raise ValueError(f"Image layer {getattr(layer, 'name', '?')!r} has no image.")
+    return Drawing(image)
 
 
 class WidgetLoader:
@@ -121,7 +176,7 @@ class WidgetLoader:
 
     def __init__(self, tmx: Path | str) -> None:
         self.path = Path(tmx)
-        self._tmx = _load_tmx(str(self.path.resolve()), self.path.stat().st_mtime)
+        self._tmx = load_tmx(str(self.path.resolve()), self.path.stat().st_mtime)
 
     def image_layer(self, name: str) -> Drawing:
         try:
@@ -144,6 +199,27 @@ class WidgetLoader:
             if getattr(obj, "name", None) == name:
                 return obj
         raise KeyError(f"No object named {name!r} in {self.path}.")
+
+    def panel(
+        self,
+        spec: PanelSpec,
+        *,
+        style: TextConfig | None = None,
+        animate: bool | None = None,
+        is_root: bool = True,
+        parent: Panel | None = None,
+        region: Rect | None = None,
+    ) -> Panel:
+        """Build a :class:`Panel` from ``spec`` using this loader."""
+        return Panel(
+            self,
+            spec,
+            parent=parent,
+            style=style,
+            animate=animate,
+            is_root=is_root,
+            region=region,
+        )
 
     def _objects(self) -> Any:
         for index in self._tmx.visible_object_groups:
@@ -446,11 +522,18 @@ class Panel:
         if not self.buttons:
             return
         button = self.buttons[self.selected]
-        result = (
-            button.spec.on_click(button, world.state)
-            if button.spec.on_click is not None
-            else None
-        )
+        handler = button.spec.on_click
+        if handler is None:
+            result = None
+        elif isinstance(handler, _ACTIONS):
+            result = handler
+        elif callable(handler):
+            result = handler(*_callback_args(handler, button, world.state))
+        else:
+            raise TypeError(
+                f"Button {button.spec.label!r} has unsupported on_click {handler!r}; "
+                "expected a callback or an action (GoTo, QuitGame, ...)."
+            )
         self._apply_result(result, button, world)
 
     def _apply_result(self, result: Any, button: Button, world: World) -> None:
@@ -458,6 +541,8 @@ class Panel:
             case None:
                 return
             case AddChildWidget(spec=spec):
+                if callable(spec) and not isinstance(spec, PanelSpec):
+                    spec = spec(button)
                 self._child = Panel(
                     self.loader,
                     spec,
@@ -466,6 +551,7 @@ class Panel:
                     animate=spec.enter_animation,
                 )
             case ReplaceWidget(spec=spec, target=target):
+                target = target or button
                 for index, candidate in enumerate(self.buttons):
                     if candidate is target:
                         widgets = list(self.spec.widgets)
@@ -474,7 +560,11 @@ class Panel:
                         self._build()
                         break
             case GoTo(factory=factory):
-                world.go(factory)
+                if isinstance(factory, Scene):
+                    scene = factory
+                    world.go(lambda _world: scene)
+                else:
+                    world.go(factory)
             case QuitGame():
                 world.quit()
             case _:
@@ -518,6 +608,29 @@ class PanelScene(Scene):
     def __init__(self, panel: Panel, background: Drawing | None = None) -> None:
         self.panel = panel
         self.background = background
+
+    @classmethod
+    def from_tmx(
+        cls,
+        tmx: Path | str,
+        spec: PanelSpec,
+        *,
+        style: TextConfig | None = None,
+        background: str | Drawing | None = None,
+        loader: WidgetLoader | None = None,
+    ) -> PanelScene:
+        """Build a panel scene straight from a TMX file.
+
+        ``background`` may name an image layer in the same TMX file or be a
+        :class:`Drawing` directly.
+        """
+        loader = loader or WidgetLoader(tmx)
+        panel = loader.panel(spec, style=style, is_root=True, animate=False)
+        if isinstance(background, str):
+            backdrop = loader.image_layer(background)
+        else:
+            backdrop = background
+        return cls(panel, backdrop)
 
     def enter(self, world: World) -> None:
         self.panel.is_root = True
@@ -567,9 +680,7 @@ class MenuOverlay(Scene):
         pixel_size = canvas.surface.get_size()
         if self._backdrop is None or self._backdrop_size != pixel_size:
             w, h = max(1, pixel_size[0]), max(1, pixel_size[1])
-            surface = Surface((w, h))
-            if pygame.display.get_surface() is not None:
-                surface = surface.convert()
+            surface = gpu.Surface((w, h))
             parent_canvas = Canvas(
                 surface, scale=canvas.scale, logical_size=canvas.size
             )
@@ -584,6 +695,7 @@ class MenuOverlay(Scene):
             )
             self._backdrop = surface
             self._backdrop_size = pixel_size
+        assert self._backdrop is not None
         canvas.blit_pixels(self._backdrop, (0, 0))
 
     def update(self, dt: float, world: World) -> None:

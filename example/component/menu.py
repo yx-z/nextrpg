@@ -1,9 +1,9 @@
-"""In-game menu overlay (opened with the cancel/menu key on a map)."""
+"""In-game menu overlay (opened with the menu/cancel key on a map)."""
 
 from example.component.save_slot import (
     TMX_DIR,
-    create_save_panel,
-    create_save_slot,
+    open_save_panel,
+    save_slot_button,
 )
 from example.component.title import title
 from nextrpg import (
@@ -17,38 +17,35 @@ from nextrpg import (
     PanelSpec,
     ReplaceWidget,
     SaveStore,
+    Scene,
     ScrollDirection,
+    World,
 )
 
 
-def title_scene(button: Button, state: GameState) -> GoTo:
-    button.world.audio.stop_music()
-    return GoTo(title)
+def title_scene(world: World) -> Scene:
+    world.audio.stop_music()
+    return title(world)
 
 
-def click_save_slot(
-    from_button: Button, state: GameState, slot: str
-) -> ReplaceWidget:
-    scene = from_button.scene
+def save_to_slot(button: Button, state: GameState, slot: str) -> ReplaceWidget:
+    scene = button.scene
     assert isinstance(
         scene, MapScene
     ), f"Expected the menu to be opened from a MapScene, got {scene!r}."
     save = GameSave.create(scene, state)
-    directory = from_button.world.config.save.directory
+    directory = button.world.config.save.directory
     SaveStore(slot, directory).save(save, label=scene.spec.map_id or "")
-    return ReplaceWidget(
-        create_save_slot(slot, click_save_slot, directory), from_button
-    )
+    return ReplaceWidget(save_slot_button(slot, save_to_slot, directory))
 
 
 def menu_widget() -> PanelSpec:
     return PanelSpec(
-        name="buttons",
+        "buttons",
         direction=ScrollDirection.HORIZONTAL,
-        enter_animation=True,
         widgets=(
-            ButtonSpec("save", create_save_panel(click_save_slot)),
-            ButtonSpec("title", title_scene),
+            ButtonSpec("save", open_save_panel(save_to_slot)),
+            ButtonSpec("title", GoTo(title_scene)),
         ),
     )
 

@@ -22,28 +22,7 @@ SAVE_SLOTS = 10
 type ClickSaveSlot = Callable[[Button, GameState, str], Any]
 
 
-def create_save_panel(
-    click_save_slot: ClickSaveSlot,
-) -> Callable[[Button, GameState], AddChildWidget]:
-    def on_click(button: Button, state: GameState) -> AddChildWidget:
-        directory = button.world.config.save.directory
-        return AddChildWidget(
-            PanelSpec(
-                name="panel",
-                direction=ScrollDirection.VERTICAL,
-                loop=False,
-                enter_animation=True,
-                widgets=tuple(
-                    create_save_slot(str(slot), click_save_slot, directory)
-                    for slot in range(SAVE_SLOTS)
-                ),
-            )
-        )
-
-    return on_click
-
-
-def create_save_slot(
+def save_slot_button(
     slot: str,
     click_save_slot: ClickSaveSlot,
     directory: Path | str | None = None,
@@ -59,3 +38,29 @@ def create_save_slot(
         on_click=lambda button, state: click_save_slot(button, state, slot),
         size=Size(400, 72),
     )
+
+
+def save_panel(
+    click_save_slot: ClickSaveSlot,
+    directory: Path | str | None = None,
+) -> PanelSpec:
+    """The vertical list of save slots shown when Save/Load is pressed."""
+    return PanelSpec(
+        "panel",
+        direction=ScrollDirection.VERTICAL,
+        loop=False,
+        widgets=[
+            save_slot_button(str(slot), click_save_slot, directory)
+            for slot in range(SAVE_SLOTS)
+        ],
+    )
+
+
+def open_save_panel(click_save_slot: ClickSaveSlot):
+    """Click handler that opens the save-slot list as a child panel."""
+
+    def on_click(button: Button, state: GameState) -> AddChildWidget:
+        directory = button.world.config.save.directory
+        return AddChildWidget(save_panel(click_save_slot, directory))
+
+    return on_click

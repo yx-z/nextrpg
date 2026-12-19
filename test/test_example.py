@@ -1,4 +1,5 @@
-import pygame
+
+from pyglet.window import key
 
 from nextrpg import (
     Config,
@@ -48,7 +49,7 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
     ]
 
     # Start -> exterior map.
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     game.tick(1 / 60)
     exterior = world.current_scene
     assert isinstance(exterior, MapScene)
@@ -61,15 +62,15 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
     exterior.player.pos = Vec2(
         trigger.x + trigger.width / 2, trigger.y + trigger.height + 4
     )
-    world.dispatch(KeyDown(pygame.K_UP))
+    world.dispatch(KeyDown(key.UP))
     for _ in range(3):
         game.tick(1 / 60)
-    world.dispatch(KeyDown(pygame.K_UP))  # key repeat is ignored
-    world.dispatch(KeyDown(pygame.K_UP))
+    world.dispatch(KeyDown(key.UP))  # key repeat is ignored
+    world.dispatch(KeyDown(key.UP))
     # KeyUp is imported lazily to keep the import list short.
     from nextrpg import KeyUp
 
-    world.dispatch(KeyUp(pygame.K_UP))
+    world.dispatch(KeyUp(key.UP))
     for _ in range(5):
         game.tick(1 / 60)
     interior = world.current_scene
@@ -79,17 +80,17 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
     assert {n.unique_name for n in interior.npcs} == {"Priscilla", "Gale", "Auto"}
 
     # Open the in-game menu and save into slot 0.
-    world.dispatch(KeyDown(pygame.K_ESCAPE))
+    world.dispatch(KeyDown(key.ESCAPE))
     for _ in range(20):
         game.tick(1 / 60)
     overlay = world.current_scene
     assert isinstance(overlay, MenuOverlay)
     assert overlay.panel.ready
-    world.dispatch(KeyDown(pygame.K_RETURN))  # "save" opens the slot panel
+    world.dispatch(KeyDown(key.RETURN))  # "save" opens the slot panel
     for _ in range(20):
         game.tick(1 / 60)
     assert overlay.panel._child is not None and overlay.panel._child.ready
-    world.dispatch(KeyDown(pygame.K_RETURN))  # slot 0
+    world.dispatch(KeyDown(key.RETURN))  # slot 0
     for _ in range(2):
         game.tick(1 / 60)
     assert overlay.panel._child.buttons[0].spec.label.startswith("Save #0:")
@@ -109,10 +110,10 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
     assert restored_gale.event.story.count == 1
 
     # Cancel closes the child panel, then the menu.
-    world.dispatch(KeyDown(pygame.K_ESCAPE))
+    world.dispatch(KeyDown(key.ESCAPE))
     game.tick(1 / 60)
     assert overlay.panel._child is None
-    world.dispatch(KeyDown(pygame.K_ESCAPE))
+    world.dispatch(KeyDown(key.ESCAPE))
     game.tick(1 / 60)
     assert world.current_scene is interior
     game.close()

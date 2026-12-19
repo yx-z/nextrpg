@@ -1,8 +1,5 @@
-import asyncio
-
-import pygame
 import pytest
-from pygame import Surface
+from pyglet.window import key
 
 from nextrpg import (
     Color,
@@ -23,6 +20,7 @@ from nextrpg import (
     World,
 )
 from nextrpg.drawing import Canvas
+from nextrpg.gpu import Surface
 
 
 class RecordingScene(Scene):
@@ -72,7 +70,7 @@ def test_scene_stack_lifecycle():
     world.push_scene(overlay)
     assert world.current_scene is overlay
     assert overlay.entered == 1
-    world.dispatch(KeyDown(pygame.K_a))
+    world.dispatch(KeyDown(key.A))
     assert isinstance(overlay.handled[-1], KeyDown)
     assert base.handled == []
     world.update(0.5)
@@ -111,7 +109,7 @@ def test_transition_go_fades_and_applies_factory():
     # The fade is an overlay scene on top of the current scene; input is
     # consumed while it runs.
     assert world.scenes[0] is first and world.scene_below_overlay() is first
-    world.dispatch(KeyDown(pygame.K_a))
+    world.dispatch(KeyDown(key.A))
     assert first.handled == []
     world.update(0.1)
     assert world.scenes[0] is first
@@ -123,7 +121,7 @@ def test_transition_go_fades_and_applies_factory():
     assert world.current_scene is not second
     world.update(0.25)
     assert world.current_scene is second
-    world.dispatch(KeyDown(pygame.K_b))
+    world.dispatch(KeyDown(key.B))
     assert isinstance(second.handled[-1], KeyDown)
 
 
@@ -154,12 +152,12 @@ def test_debug_toggle_and_render_overlay():
     world.log("first log")
     world.tick(1 / 60)
     assert world.scenes[0].draws == 1
-    world.dispatch(KeyDown(pygame.K_F3))
+    world.dispatch(KeyDown(key.F3))
     assert world.debug_enabled is not world.config.debug.enabled
     world.tick(1 / 60)
     # F3 events are consumed and not forwarded to the scene.
     assert not any(
-        isinstance(e, KeyDown) and e.key == pygame.K_F3
+        isinstance(e, KeyDown) and e.key == key.F3
         for e in world.current_scene.handled
     )
 
@@ -171,24 +169,32 @@ def test_quit_requested_stops_world():
     assert not world.running
 
 
-def test_game_tick_converts_pygame_events_and_quits():
+def test_game_tick_dispatches_input_events_and_quits():
     scene = RecordingScene("rec")
     game = Game(scene, config=Config(window=WindowConfig(size=Size(320, 180), resizable=False)))
     assert game.world.current_scene is scene
     game.tick(1 / 60)
     assert scene.draws == 1
 
-    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_a, unicode="a", mod=0, scancode=0))
-    pygame.event.post(pygame.event.Event(pygame.KEYUP, key=pygame.K_a, mod=0, scancode=0))
-    pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(12, 34), button=1))
-    pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, pos=(56, 78), rel=(0, 0), buttons=(0, 0, 0)))
+    game.post_event(KeyDown(key.A))
+    game.post_event(KeyUp(key.A))
+    game.post_event(MouseDown(Vec2(12, 34), 1))
+    game.post_event(MouseMove(Vec2(56, 78)))
     assert game.tick(1 / 60)
-    assert isinstance(scene.handled[0], KeyDown) and scene.handled[0].key == pygame.K_a
-    assert isinstance(scene.handled[1], KeyUp) and scene.handled[1].key == pygame.K_a
+    assert isinstance(scene.handled[0], KeyDown) and scene.handled[0].key == key.A
+    assert isinstance(scene.handled[1], KeyUp) and scene.handled[1].key == key.A
     assert scene.handled[2] == MouseDown(Vec2(12, 34), 1)
     assert scene.handled[3] == MouseMove(Vec2(56, 78))
 
-    pygame.event.post(pygame.event.Event(pygame.QUIT))
+    # Native pyglet callbacks are converted into nextrpg input events too.
+    scene.handled.clear()
+    game._on_key_press(key.B, 0)
+    game._on_key_release(key.B, 0)
+    game.tick(1 / 60)
+    assert isinstance(scene.handled[0], KeyDown) and scene.handled[0].key == key.B
+    assert isinstance(scene.handled[1], KeyUp) and scene.handled[1].key == key.B
+
+    game.post_event(QuitRequested())
     assert game.tick(1 / 60) is False
     assert not game.running
     game.close()
@@ -233,9 +239,7 @@ def test_game_resize_scales_and_letterboxes_logical_frame():
     assert game.scale == 1.0
 
     # Wider-and-taller window: 1.25x scale, 400x225 content, 7.5px bars.
-    pygame.event.post(
-        pygame.event.Event(pygame.VIDEORESIZE, size=(400, 240), w=400, h=240)
-    )
+    game.post_event(WindowResized(Size(400, 240)))
     game.tick(1 / 60)
     resized = [e for e in scene.handled if isinstance(e, WindowResized)]
     assert resized and resized[-1].size == Size(400, 240)
@@ -256,9 +260,7 @@ def test_game_resize_scales_and_letterboxes_logical_frame():
     assert window.get_at((200, 120))[:3] == (0, 60, 120)
 
     # Wide window: content is pillarboxed horizontally at scale 1.0.
-    pygame.event.post(
-        pygame.event.Event(pygame.VIDEORESIZE, size=(640, 180), w=640, h=180)
-    )
+    game.post_event(WindowResized(Size(640, 180)))
     game.tick(1 / 60)
     assert game.scale == 1.0
     assert game.screen.get_size() == (320, 180)
@@ -268,9 +270,7 @@ def test_game_resize_scales_and_letterboxes_logical_frame():
     assert window.get_at((480, 90))[:3] == (0, 0, 0)
 
     # Back to the logical size: rendering goes straight to the window again.
-    pygame.event.post(
-        pygame.event.Event(pygame.VIDEORESIZE, size=(320, 180), w=320, h=180)
-    )
+    game.post_event(WindowResized(Size(320, 180)))
     game.tick(1 / 60)
     assert game.scale == 1.0
     assert game.screen is game.window_surface
@@ -286,20 +286,14 @@ def test_game_scaled_mouse_coordinates_map_back_to_logical_pixels():
         ),
     )
     game.tick(1 / 60)
-    pygame.event.post(
-        pygame.event.Event(pygame.VIDEORESIZE, size=(400, 240), w=400, h=240)
-    )
+    game.post_event(WindowResized(Size(400, 240)))
     game.tick(1 / 60)
     scene.handled.clear()
-    # Window center (200, 120) is logical center (160, 90).
-    pygame.event.post(
-        pygame.event.Event(
-            pygame.MOUSEMOTION, pos=(200, 120), rel=(0, 0), buttons=(0, 0, 0)
-        )
-    )
-    pygame.event.post(
-        pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(10, 18), button=1)
-    )
+    # Pyglet reports mouse coordinates from the bottom-left; the game converts
+    # them to top-left window pixels and then into logical design pixels.
+    # Window center (200, 120 from bottom) is logical center (160, 90).
+    game._on_mouse_motion(200, 120, 0, 0)
+    game._on_mouse_press(10, 240 - 18, 1, 0)
     game.tick(1 / 60)
     moves = [e for e in scene.handled if isinstance(e, MouseMove)]
     clicks = [e for e in scene.handled if isinstance(e, MouseDown)]
@@ -318,7 +312,7 @@ def test_game_f1_toggles_fullscreen_and_f2_toggles_fps_title():
         ),
     )
     game.tick(1 / 60)
-    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F1))
+    game.post_event(KeyDown(key.F1))
     game.tick(1 / 60)
     assert game.config.window.fullscreen is True
     assert game.world.config.window.fullscreen is True
@@ -333,27 +327,27 @@ def test_game_f1_toggles_fullscreen_and_f2_toggles_fps_title():
     )
     # The toggle key is consumed by the window, not sent to the scene.
     assert not any(
-        isinstance(e, KeyDown) and e.key == pygame.K_F1 for e in scene.handled
+        isinstance(e, KeyDown) and e.key == key.F1 for e in scene.handled
     )
-    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F1))
+    game.post_event(KeyDown(key.F1))
     game.tick(1 / 60)
     assert game.config.window.fullscreen is False
     assert game.window_surface.get_size() == (320, 180)
 
     # F2 toggles the FPS readout in the window title.
-    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F2))
+    game.post_event(KeyDown(key.F2))
     game.tick(0.3)
     game.tick(0.3)
     assert game.config.window.show_fps_in_title is True
-    caption = pygame.display.get_caption()[0]
+    caption = game.caption
     assert caption.startswith("keys") and "FPS" in caption
     assert not any(
-        isinstance(e, KeyDown) and e.key == pygame.K_F2 for e in scene.handled
+        isinstance(e, KeyDown) and e.key == key.F2 for e in scene.handled
     )
-    pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F2))
+    game.post_event(KeyDown(key.F2))
     game.tick(1 / 60)
     assert game.config.window.show_fps_in_title is False
-    assert pygame.display.get_caption()[0] == "keys"
+    assert game.caption == "keys"
     game.close()
 
 
@@ -384,12 +378,12 @@ def test_game_shows_fps_in_title_when_configured():
     )
     game.tick(0.3)
     game.tick(0.3)
-    caption = pygame.display.get_caption()[0]
+    caption = game.caption
     assert caption.startswith("fps") and "FPS" in caption
     game.close()
 
 
-def test_game_start_and_async_start_web_exit_when_world_quits():
+def test_game_start_runs_until_world_quits():
     class QuitScene(Scene):
         def update(self, dt, world):
             world.quit()
@@ -397,10 +391,6 @@ def test_game_start_and_async_start_web_exit_when_world_quits():
     game = Game(QuitScene(), config=Config(window=WindowConfig(size=Size(160, 90), resizable=False)))
     game.start()
     assert not game.running
-
-    game2 = Game(QuitScene(), config=Config(window=WindowConfig(size=Size(160, 90), resizable=False)))
-    asyncio.run(asyncio.wait_for(game2.start_web(), timeout=5))
-    assert not game2.running
 
 
 def test_missing_map_factory_for_restore(assets):

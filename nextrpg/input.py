@@ -1,6 +1,6 @@
 """Input events handed to scenes and UI widgets.
 
-Scenes never touch raw pygame event objects; the game loop converts them into
+Scenes never touch raw window-system event objects; the game loop converts them into
 these small immutable values first, which makes scenes trivial to drive from
 tests or replays.
 """

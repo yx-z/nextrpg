@@ -1,8 +1,7 @@
 from types import SimpleNamespace
 
-import pygame
 import pytest
-from pygame import SRCALPHA, Surface
+from pyglet.window import key
 
 from nextrpg import (
     AvatarPosition,
@@ -25,6 +24,7 @@ from nextrpg import (
     wait,
 )
 from nextrpg.drawing import Canvas
+from nextrpg.gpu import Surface
 
 # Message texts referenced from story annotations (looked up at compile time).
 one = "one"
@@ -295,12 +295,12 @@ def test_say_effect_lifecycle_and_draw():
     assert effect._name == "Speaker"
     assert effect._total_chars == len("Hello world")
 
-    surface = Surface((800, 400), SRCALPHA)
+    surface = Surface((800, 400))
     canvas = Canvas(surface)
     effect.draw(canvas, scene)
     assert not effect._fully_revealed
     # First confirm reveals everything, second confirm dismisses the bubble.
-    assert effect.handle(KeyDown(pygame.K_RETURN), scene)
+    assert effect.handle(KeyDown(key.RETURN), scene)
     assert effect._state == "in"
     assert effect._fully_revealed
     effect.update(0.2, scene)
@@ -310,7 +310,7 @@ def test_say_effect_lifecycle_and_draw():
         if surface.get_at((x, y))[3] > 0
     )
     assert drawn > 0
-    assert effect.handle(KeyDown(pygame.K_RETURN), scene)
+    assert effect.handle(KeyDown(key.RETURN), scene)
     assert effect._state == "out"
     assert effect.update(1.0, scene) is True
 
@@ -324,7 +324,7 @@ def test_say_draw_reuses_cached_bubble_layer_until_geometry_changes():
     scene = SimpleNamespace(world=SimpleNamespace(config=Config()))
     effect = Say(None, "Hello world", ("Speaker",))
     effect.start(scene)
-    surface = Surface((800, 400), SRCALPHA)
+    surface = Surface((800, 400))
     canvas = Canvas(surface)
     # Fade in a little so the bubble is actually drawn.
     effect.update(0.05, scene)
@@ -343,14 +343,14 @@ def test_say_draw_reuses_cached_bubble_layer_until_geometry_changes():
     assert first_layer.get_alpha() in (None, 255)
 
     # A different screen size moves the bubble, rebuilding the layer.
-    effect.draw(Canvas(Surface((640, 360), SRCALPHA)), scene)
+    effect.draw(Canvas(Surface((640, 360))), scene)
     assert effect._bubble_layer is not None
     assert effect._bubble_layer is not first_layer
 
 
 def test_say_accepts_text_and_drawings():
     scene = SimpleNamespace(world=SimpleNamespace(config=Config()))
-    drawing = __import__("nextrpg").Drawing(Surface((16, 16), SRCALPHA))
+    drawing = __import__("nextrpg").Drawing(Surface((16, 16)))
     rich = Text("hi ") + drawing
     effect = Say(None, rich)
     effect.start(scene)

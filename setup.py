@@ -6,7 +6,7 @@ setup(
     name="nextrpg",
     version="0.2.0",
     packages=find_packages(exclude=["example*", "test*"]),
-    install_requires=["pygame-ce", "pytmx"],
+    install_requires=["pyglet>=2.1", "pillow>=10", "pytmx"],
     author="yx-z",
     author_email="yx-z@outlook.com",
     description="Build your next RPG (Role Playing Game).",

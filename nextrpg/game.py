@@ -1,28 +1,35 @@
 """The :class:`Game` facade: window, event conversion and the frame loop.
 
 Everything interesting lives in :class:`~nextrpg.engine.World`; ``Game`` only
-owns the operating-system window and translates pygame events into
-:mod:`nextrpg.input` values. That keeps the runtime drivable from tests
-(``world.tick``) and from a browser (``await game.start_web()``) without
-special cases.
+owns the operating-system window (a pyglet/OpenGL window), translates native
+input into :mod:`nextrpg.input` values and drives the frame loop. Games can
+also be driven from tests with ``world.tick`` or ``game.tick``.
+
+Rendering always happens at the logical design resolution in
+``config.window.size``. When the window is larger (or fullscreen) the logical
+frame is rendered into a native-resolution render target and letterboxed into
+the window, so layout stays identical while text and shapes are rasterized at
+native pixels.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import inspect
 import os
 import sys
+import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any
 
-import pygame
+import pyglet
+import pyglet.window
 
+from nextrpg import gpu
 from nextrpg.audio import Audio
 from nextrpg.config import Config, WindowConfig
-from nextrpg.drawing import load_surface
 from nextrpg.engine import Scene, World
 from nextrpg.geometry import Size, Vec2
 from nextrpg.input import (
@@ -38,9 +45,6 @@ from nextrpg.input import (
 from nextrpg.state import GameState
 
 type EntryScene = Scene | Callable[..., Scene]
-
-_WINDOW_RESIZED = getattr(pygame, "WINDOWRESIZED", None)
-_VIDEO_RESIZE = getattr(pygame, "VIDEORESIZE", None)
 
 
 def _accepts_world(fn: Callable[..., Any]) -> bool:
@@ -77,9 +81,9 @@ def _enable_dpi_awareness() -> None:
 
     Without this Windows bitmap-stretches the whole framebuffer on scaled
     displays (e.g. 150%/300%), blurring all text no matter how cleanly it was
-    rendered. Must run before ``pygame.display.init()``.
+    rendered. Must run before the window is created.
     """
-    if os.environ.get("SDL_VIDEODRIVER", "").lower() in ("dummy", "offscreen"):
+    if os.environ.get("NEXTRPG_HEADLESS") == "1":
         return
     user32 = _win_user32()
     if user32 is None:
@@ -133,14 +137,10 @@ def _initial_window_size(logical: Size) -> tuple[int, int]:
     game is comfortably sized while drawing at native pixels.
     """
     lw, lh = max(1, round(logical.width)), max(1, round(logical.height))
-    if pygame.display.get_driver() in ("dummy", "offscreen"):
+    if os.environ.get("NEXTRPG_HEADLESS") == "1":
         return lw, lh
     dpi_scale = _system_dpi_scale()
     area = _work_area()
-    if area is None:
-        info = pygame.display.Info()
-        if info.current_w > 0 and info.current_h > 0:
-            area = (info.current_w, info.current_h)
     if area is None:
         return round(lw * dpi_scale), round(lh * dpi_scale)
     width, height = area
@@ -152,16 +152,11 @@ def _initial_window_size(logical: Size) -> tuple[int, int]:
 
 
 class Game:
-    """Owns a window and runs a :class:`World` at a fixed frame rate.
+    """Owns a pyglet window and runs a :class:`World` at a fixed frame rate.
 
     ``entry_scene`` is either a :class:`Scene` or a callable returning one
     (called with the world if it takes a parameter, otherwise with no
     arguments).
-
-    The game always renders at the logical size in ``config.window.size``.
-    Resizing the window (or switching to fullscreen) scales and letterboxes
-    that logical frame into the window, so layout and gameplay stay identical
-    at any size. Mouse positions are translated back into logical pixels.
     """
 
     def __init__(
@@ -178,16 +173,22 @@ class Game:
         self.state = state if state is not None else GameState()
         self.fps = float(fps if fps is not None else self.config.window.fps)
         self.map_factories = tuple(maps)
+        self._headless = os.environ.get("NEXTRPG_HEADLESS") == "1"
         self._world: World | None = None
-        self._window_surface: pygame.Surface | None = None
-        self._screen: pygame.Surface | None = None
-        self._logical: pygame.Surface | None = None
+        self._window: Any = None
+        self._window_surface: Any = None
+        self._screen: Any = None
+        self._logical: Any = None
+        self._window_size = (max(1, round(self.config.window.size.width)), max(1, round(self.config.window.size.height)))
         self._scale = 1.0
         self._offset = Vec2(0.0, 0.0)
         self._windowed_size = self.config.window.size.as_int
-        self._clock: pygame.time.Clock | None = None
         self._initialized = False
+        self._caption = self.config.window.title
         self._caption_timer = 0.0
+        self._fps_estimate = self.fps
+        self._last_time: float | None = None
+        self._events: deque[InputEvent] = deque()
 
     # -- lifecycle ------------------------------------------------------
     @property
@@ -197,19 +198,17 @@ class Game:
         return self._world
 
     @property
-    def screen(self) -> pygame.Surface:
+    def screen(self) -> Any:
         """The surface the world renders to (window pixels, or the window
         surface itself at native resolution). Logical layout size stays in
         ``config.window.size``."""
         self._ensure_initialized()
-        assert self._screen is not None
         return self._screen
 
     @property
-    def window_surface(self) -> pygame.Surface:
-        """The actual window surface (differs from ``screen`` when scaled)."""
+    def window_surface(self) -> Any:
+        """The composited window-sized surface (content + letterbox bars)."""
         self._ensure_initialized()
-        assert self._window_surface is not None
         return self._window_surface
 
     @property
@@ -219,35 +218,83 @@ class Game:
         return self._scale
 
     @property
+    def caption(self) -> str:
+        """Current window title."""
+        return self._caption
+
+    @property
     def running(self) -> bool:
         return self._world is not None and self._world.running
 
-    def _window_flags(self) -> int:
-        window = self.config.window
-        flags = 0
-        if window.fullscreen:
-            flags |= pygame.FULLSCREEN
-        elif window.resizable:
-            flags |= pygame.RESIZABLE
-        return flags
+    def post_event(self, event: InputEvent) -> None:
+        """Queue an :mod:`nextrpg.input` event as if it came from the OS."""
+        self._events.append(event)
 
+    # -- window callbacks ----------------------------------------------
+    def _on_key_press(self, symbol: int, modifiers: int) -> bool:
+        self._events.append(KeyDown(int(symbol)))
+        return True
+
+    def _on_key_release(self, symbol: int, modifiers: int) -> bool:
+        self._events.append(KeyUp(int(symbol)))
+        return True
+
+    def _native_mouse_pos(self, x: float, y: float) -> tuple[float, float]:
+        """Convert pyglet's bottom-left window coordinates to top-left pixels."""
+        ratio = float(getattr(self._window, "_window_pixel_ratio", 1.0) or 1.0)
+        height = self._window_size[1]
+        return x * ratio, height - y * ratio
+
+    def _on_mouse_press(self, x: float, y: float, button: int, modifiers: int) -> bool:
+        px, py = self._native_mouse_pos(x, y)
+        self._events.append(MouseDown(self._to_logical((px, py)), int(button)))
+        return True
+
+    def _on_mouse_motion(self, x: float, y: float, dx: float, dy: float) -> bool:
+        px, py = self._native_mouse_pos(x, y)
+        self._events.append(MouseMove(self._to_logical((px, py))))
+        return True
+
+    def _on_mouse_drag(
+        self, x: float, y: float, dx: float, dy: float, buttons: int, modifiers: int
+    ) -> bool:
+        px, py = self._native_mouse_pos(x, y)
+        self._events.append(MouseMove(self._to_logical((px, py))))
+        return True
+
+    def _on_resize(self, width: int, height: int) -> None:
+        if not self._initialized:
+            return
+        width, height = max(1, int(width)), max(1, int(height))
+        if (width, height) == self._window_size:
+            return
+        self._set_window_size((width, height), enqueue=True)
+
+    def _on_close(self) -> bool:
+        self._events.append(QuitRequested())
+        return True
+
+    # -- presentation ---------------------------------------------------
     def _sync_presentation(self) -> None:
-        """Fit the logical frame into the current window surface.
+        """Fit the logical frame into the current window size.
 
         The render target is allocated at the window's pixel resolution (so
         text is rasterized at full native pixels); the logical 1280x720 design
         space is mapped onto it through ``World.render_scale``.
         """
-        window_surface = self._window_surface
-        if window_surface is None:
-            return
         logical = self.config.window.size
         lw, lh = max(1, round(logical.width)), max(1, round(logical.height))
-        ww, wh = window_surface.get_size()
+        ww, wh = self._window_size
+        if (
+            self._window_surface is None
+            or self._window_surface.get_size() != (ww, wh)
+        ):
+            self._window_surface = gpu.Surface((ww, wh))
         if (ww, wh) == (lw, lh):
             self._scale = 1.0
             self._offset = Vec2(0.0, 0.0)
-            self._screen = window_surface
+            self._screen = self._window_surface
+            self._logical = None
         else:
             scale = min(ww / lw, wh / lh)
             rw = max(1, round(lw * scale))
@@ -255,37 +302,62 @@ class Game:
             self._scale = scale
             self._offset = Vec2((ww - rw) / 2.0, (wh - rh) / 2.0)
             if self._logical is None or self._logical.get_size() != (rw, rh):
-                self._logical = pygame.Surface((rw, rh)).convert()
+                self._logical = gpu.Surface((rw, rh))
             self._screen = self._logical
         if self._world is not None:
             self._world.screen = self._screen
             self._world.render_scale = self._scale
 
+    def _set_window_size(self, size: tuple[int, int], *, enqueue: bool) -> None:
+        width, height = max(1, int(size[0])), max(1, int(size[1]))
+        self._window_size = (width, height)
+        if not self.config.window.fullscreen:
+            self._windowed_size = (width, height)
+        self._sync_presentation()
+        if enqueue:
+            self._events.append(WindowResized(Size(width, height)))
+
     def _ensure_initialized(self) -> None:
         if self._initialized:
             return
         _enable_dpi_awareness()
-        # Initialize the subsystems we need individually so a missing audio
-        # device (headless CI, browsers) does not stop the window from opening;
-        # Audio handles the mixer failure on its own.
-        pygame.display.init()
-        pygame.font.init()
         window = self.config.window
-        # Remember the windowed size even when starting in fullscreen so
-        # leaving fullscreen restores a sensible window instead of (0, 0).
         self._windowed_size = _initial_window_size(window.size)
-        requested = (0, 0) if window.fullscreen else self._windowed_size
-        self._window_surface = pygame.display.set_mode(
-            requested, self._window_flags()
+        self._window_size = (
+            (_work_area() or (1280, 720))
+            if window.fullscreen and self._headless
+            else self._windowed_size
         )
-        self._sync_presentation()
-        pygame.display.set_caption(window.title)
+        # A hidden 1x1 window keeps headless tests fast and flicker-free while
+        # still providing a real OpenGL context for the render targets.
+        native_size = (1, 1) if self._headless else self._window_size
+        win = pyglet.window.Window(
+            width=native_size[0],
+            height=native_size[1],
+            caption=self._caption,
+            resizable=window.resizable,
+            visible=not self._headless,
+        )
+        self._window = win
+        win.push_handlers(
+            on_key_press=self._on_key_press,
+            on_key_release=self._on_key_release,
+            on_mouse_press=self._on_mouse_press,
+            on_mouse_motion=self._on_mouse_motion,
+            on_mouse_drag=self._on_mouse_drag,
+            on_resize=self._on_resize,
+            on_close=self._on_close,
+        )
+        win.switch_to()
+        if window.fullscreen and not self._headless:
+            win.set_fullscreen(True)
         if window.icon is not None:
-            try:
-                pygame.display.set_icon(load_surface(window.icon))
-            except (FileNotFoundError, pygame.error):
-                pass
-        self._clock = pygame.time.Clock()
+            with contextlib.suppress(Exception):
+                win.set_icon(pyglet.image.load(os.fspath(window.icon)))
+        self._window_size = self._window_size if self._headless else (win.width, win.height)
+        self._window_surface = None
+        self._logical = None
+        self._sync_presentation()
         world = World(
             config=self.config,
             state=self.state,
@@ -300,7 +372,7 @@ class Game:
         except Exception:
             # Do not leave a half-initialized window behind when the entry
             # factory fails; a later tick/world access should retry cleanly.
-            pygame.quit()
+            self._close_window()
             self._window_surface = None
             self._screen = None
             self._logical = None
@@ -308,26 +380,26 @@ class Game:
         self._world = world
         self._world.set_scene(scene)
         self._initialized = True
+        self._last_time = time.perf_counter()
 
     def toggle_fullscreen(self) -> None:
-        """Toggle between windowed and fullscreen at the logical resolution."""
+        """Toggle between windowed and fullscreen."""
         window = replace(
             self.config.window, fullscreen=not self.config.window.fullscreen
         )
         self._set_window_config(window)
         if not self._initialized:
             return
-        if window.fullscreen:
-            # Fullscreen uses the desktop size; the logical frame is scaled
-            # and letterboxed into it by _sync_presentation.
-            self._window_surface = pygame.display.set_mode(
-                (0, 0), self._window_flags()
-            )
-        else:
-            self._window_surface = pygame.display.set_mode(
-                self._windowed_size, self._window_flags()
-            )
-        self._sync_presentation()
+        if self._headless:
+            if window.fullscreen:
+                self._set_window_size(_work_area() or (1280, 720), enqueue=False)
+            else:
+                self._set_window_size(self._windowed_size, enqueue=False)
+            return
+        self._window.set_fullscreen(window.fullscreen)
+        self._set_window_size(
+            (self._window.width, self._window.height), enqueue=False
+        )
 
     def toggle_show_fps(self) -> None:
         """Toggle showing the frame rate in the window title."""
@@ -337,12 +409,18 @@ class Game:
         )
         self._set_window_config(window)
         if self._initialized and not window.show_fps_in_title:
-            pygame.display.set_caption(window.title)
+            self._set_caption(self.config.window.title)
 
     def _set_window_config(self, window: WindowConfig) -> None:
         self.config = replace(self.config, window=window)
         if self._world is not None:
             self._world.config = self.config
+
+    def _set_caption(self, text: str) -> None:
+        self._caption = text
+        if self._window is not None:
+            with contextlib.suppress(Exception):
+                self._window.caption = text
 
     def _build_entry(self, world: World) -> Scene:
         entry = self.entry_scene
@@ -368,26 +446,26 @@ class Game:
         finally:
             self.close()
 
-    async def start_web(self) -> None:
-        """Run the loop as a coroutine, yielding to the browser event loop."""
-        try:
-            while self.tick():
-                await asyncio.sleep(0)
-        finally:
-            self.close()
+    def _close_window(self) -> None:
+        win = self._window
+        self._window = None
+        if win is not None:
+            with contextlib.suppress(Exception):
+                win.close()
 
     def close(self) -> None:
-        if self._initialized:
-            pygame.quit()
+        if self._initialized or self._window is not None:
+            self._close_window()
             self._initialized = False
             self._window_surface = None
             self._screen = None
             self._logical = None
             self._scale = 1.0
             self._offset = Vec2(0.0, 0.0)
-            # Fonts and display-format surfaces cached while running are
-            # invalid after pygame.quit(); drop them so the next Game (or a
-            # second Game(...).start()) starts from a clean slate.
+            self._events.clear()
+            # Textures, FBOs, fonts and parsed assets belong to the closed GL
+            # context; drop them so a later Game starts from a clean slate.
+            gpu.clear_context_caches()
             from nextrpg import clear_caches
 
             clear_caches()
@@ -400,37 +478,66 @@ class Game:
         ``fps`` and supplies the elapsed time.
         """
         self._ensure_initialized()
-        assert self._world is not None and self._clock is not None
-        assert self._screen is not None
+        assert self._world is not None and self._window is not None
         if dt is None:
-            dt = self._clock.tick(self.fps) / 1000.0
-        events = self._poll_events()
+            frame = 1.0 / max(self.fps, 1e-6)
+            now = time.perf_counter()
+            elapsed = now - (self._last_time if self._last_time is not None else now)
+            if elapsed < frame:
+                time.sleep(frame - elapsed)
+            self._last_time = time.perf_counter()
+            dt = min(max(elapsed, 1e-3), 0.1) if elapsed > 0 else frame
+            self._fps_estimate = (
+                0.9 * self._fps_estimate + 0.1 * (1.0 / max(dt, 1e-3))
+            )
+        elif dt > 0:
+            self._fps_estimate = 1.0 / dt
+        self._window.switch_to()
+        with contextlib.suppress(Exception):
+            pyglet.clock.tick()
+        self._window.dispatch_events()
         world = self._world
-        for event in events:
+        for event in self._poll_events():
             world.dispatch(event)
         if not world.running:
             return False
         world.update(dt)
         world.render()
         self._present()
-        pygame.display.flip()
+        self._window.flip()
         self._update_caption(dt)
         return world.running
 
     def _present(self) -> None:
-        """Blit the already-native render target into the window."""
+        """Blit the native render target into the window surface and present."""
         window_surface = self._window_surface
         screen = self._screen
-        if window_surface is None or screen is None or screen is window_surface:
+        if window_surface is None or screen is None:
             return
-        if screen.get_size() != window_surface.get_size():
-            # Letterbox bars only need filling when the frame is smaller.
-            window_surface.fill(self.config.window.background.rgba)
-        window_surface.blit(
-            screen, (round(self._offset.x), round(self._offset.y))
+        ww, wh = self._window_size
+        if screen is not window_surface:
+            gpu.clear(window_surface, self.config.window.background.rgba)
+            gpu.blit_surface(
+                window_surface,
+                screen,
+                (
+                    round(self._offset.x),
+                    round(self._offset.y),
+                    float(screen.width),
+                    float(screen.height),
+                ),
+            )
+        # The window surface already contains content + letterbox bars, so it
+        # is presented over the full window (GL y-up coordinates).
+        gpu.present(
+            window_surface.texture,
+            (ww, wh),
+            (0.0, 0.0, float(ww), float(wh)),
+            (ww, wh),
+            self.config.window.background.rgba,
         )
 
-    def _to_logical(self, pos: tuple[int, int]) -> Vec2:
+    def _to_logical(self, pos: tuple[float, float]) -> Vec2:
         if self._screen is self._window_surface and self._scale == 1.0:
             return Vec2(pos[0], pos[1])
         return Vec2(
@@ -441,51 +548,24 @@ class Game:
     def _poll_events(self) -> list[InputEvent]:
         result: list[InputEvent] = []
         keys = self.config.keys
-        for raw in pygame.event.get():
-            kind = raw.type
-            if kind == pygame.QUIT:
-                result.append(QuitRequested())
-            elif kind == pygame.KEYDOWN:
-                event = KeyDown(int(raw.key), repeat=bool(getattr(raw, "repeat", False)))
-                if is_key(event, keys.fullscreen_toggle):
+        queued = list(self._events)
+        self._events.clear()
+        for raw in queued:
+            if isinstance(raw, WindowResized):
+                self._set_window_size(
+                    (round(raw.size.width), round(raw.size.height)), enqueue=False
+                )
+                result.append(raw)
+            elif isinstance(raw, KeyDown):
+                if is_key(raw, keys.fullscreen_toggle):
                     self.toggle_fullscreen()
-                elif is_key(event, keys.fps_toggle):
+                elif is_key(raw, keys.fps_toggle):
                     self.toggle_show_fps()
                 else:
-                    result.append(event)
-            elif kind == pygame.KEYUP:
-                result.append(KeyUp(int(raw.key)))
-            elif kind == pygame.MOUSEBUTTONDOWN:
-                result.append(
-                    MouseDown(self._to_logical(raw.pos), int(raw.button))
-                )
-            elif kind == pygame.MOUSEMOTION:
-                result.append(MouseMove(self._to_logical(raw.pos)))
-            elif _VIDEO_RESIZE is not None and kind == _VIDEO_RESIZE:
-                result.append(self._on_resize((raw.w, raw.h)))
-            elif (
-                _WINDOW_RESIZED is not None
-                and kind == _WINDOW_RESIZED
-                and _WINDOW_RESIZED != _VIDEO_RESIZE
-            ):
-                result.append(self._on_resize((raw.x, raw.y)))
+                    result.append(raw)
+            else:
+                result.append(raw)
         return result
-
-    def _on_resize(self, size: tuple[int, int]) -> InputEvent:
-        width = max(1, int(size[0]))
-        height = max(1, int(size[1]))
-        window_surface = self._window_surface
-        if window_surface is not None and window_surface.get_size() != (
-            width,
-            height,
-        ):
-            self._window_surface = pygame.display.set_mode(
-                (width, height), self._window_flags()
-            )
-        if not self.config.window.fullscreen:
-            self._windowed_size = (width, height)
-        self._sync_presentation()
-        return WindowResized(Size(width, height))
 
     def _update_caption(self, dt: float) -> None:
         window = self.config.window
@@ -495,5 +575,4 @@ class Game:
         if self._caption_timer < 0.25:
             return
         self._caption_timer = 0.0
-        fps = self._clock.get_fps() if self._clock is not None else self.fps
-        pygame.display.set_caption(f"{window.title}  {fps:.0f} FPS")
+        self._set_caption(f"{window.title}  {self._fps_estimate:.0f} FPS")

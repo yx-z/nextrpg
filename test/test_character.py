@@ -1,7 +1,4 @@
 
-import pygame
-from pygame import SRCALPHA, Surface
-
 from nextrpg import (
     Character,
     CharacterConfig,
@@ -18,6 +15,7 @@ from nextrpg import (
     encode,
 )
 from nextrpg.drawing import Canvas
+from nextrpg.gpu import Surface
 
 
 def dummy_story(player, npc, scene, state):
@@ -146,12 +144,12 @@ def test_character_moves_diagonally_and_slides_along_walls(assets):
 
 
 def test_character_face_and_current_frame(assets, tmp_path):
-    sheet = Surface((144, 384), SRCALPHA)
+    sheet = Surface((144, 384))
     colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
     for row in range(4):
-        sheet.fill((*colors[row], 255), pygame.Rect(0, row * 96, 144, 96))
+        sheet.fill((*colors[row], 255), Rect(0, row * 96, 144, 96))
     path = tmp_path / "sheet.png"
-    pygame.image.save(sheet, path)
+    sheet.save(path)
     drawing = RpgMakerCharacterDrawing(path)
     spec = PlayerSpec(unique_name="Reid", character_drawing=drawing)
     ch = Character(spec, Vec2(0, 0), drawing)
@@ -180,7 +178,7 @@ def test_character_face_and_current_frame(assets, tmp_path):
 def test_character_draw_respects_alpha_and_visibility(assets):
     spec = assets["player"](Vec2(0, 0))
     ch = Character(spec, Vec2(20, 40), spec.character_drawing)
-    surface = Surface((80, 80), SRCALPHA)
+    surface = Surface((80, 80))
     canvas = Canvas(surface)
     ch.draw(canvas, Vec2(0, 0))
     assert any(

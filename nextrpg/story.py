@@ -28,14 +28,12 @@ from functools import wraps
 from types import GeneratorType, MethodType
 from typing import TYPE_CHECKING, Any
 
-from pygame import BLEND_RGBA_MULT, SRCALPHA, Surface
-from pygame import Rect as PygameRect
-from pygame import draw as pg_draw
-
+from nextrpg import gpu
 from nextrpg.color import BLACK, BLUE, Color
 from nextrpg.config import CutsceneConfig, SayConfig
 from nextrpg.drawing import Canvas, Drawing, Text, TextLayout
 from nextrpg.geometry import Rect, Size, Vec2, clamp, ease_out
+from nextrpg.gpu import Surface
 from nextrpg.input import InputEvent, is_key
 
 if TYPE_CHECKING:
@@ -176,6 +174,10 @@ class AvatarPosition(Enum):
     RIGHT = auto()
 
 
+def _color_tuple(color: Color) -> tuple[float, float, float, float]:
+    return (color.r / 255.0, color.g / 255.0, color.b / 255.0, color.a / 255.0)
+
+
 def _build_bubble_layer(
     bubble: Rect,
     tail_points: list[Vec2],
@@ -185,8 +187,10 @@ def _build_bubble_layer(
     """Render the bubble body plus slanted tail into one cached RGBA layer.
 
     Built at the canvas' pixel ``scale`` so rounded corners and the outline
-    are drawn at native resolution on high-DPI render targets instead of
-    being an upscaled low-resolution bitmap.
+    are rasterized at native resolution by the GPU signed-distance shaders.
+    The silhouette (body + tail) is drawn opaque into a mask first and tinted
+    in one pass, so translucent bubble colours never double-blend where the
+    tail meets the body.
     """
     if scale != 1.0:
         bubble = Rect(
@@ -209,55 +213,69 @@ def _build_bubble_layer(
     top = math.floor(min(ys)) - 1
     width = math.ceil(max(xs)) - left + 2
     height = math.ceil(max(ys)) - top + 2
-    layer = Surface((max(1, width), max(1, height)), SRCALPHA)
+    layer_size = (max(1, width), max(1, height))
     origin = Vec2(left / scale, top / scale)
     pixel_origin = (left, top)
-    rect = PygameRect(
-        round(bubble.x - left),
-        round(bubble.y - top),
-        round(bubble.width),
-        round(bubble.height),
-    )
-    tail = [(round(p.x - left), round(p.y - top)) for p in tail_points]
+    rect_x = bubble.x - left
+    rect_y = bubble.y - top
+    rect_w = bubble.width
+    rect_h = bubble.height
+    tail = [(p.x - left, p.y - top) for p in tail_points]
 
-    # Fill as a solid silhouette, then tint it: drawing the tail and the body
-    # separately would double-blend the translucent colour where they overlap.
-    mask = Surface(layer.get_size(), SRCALPHA)
-    pg_draw.rect(mask, (255, 255, 255, 255), rect, border_radius=radius)
+    # 1. Opaque white silhouette (body + tail union) -> mask.
+    mask = Surface(layer_size)
+    gpu.clear(mask, (0, 0, 0, 0))
+    gpu.draw_rounded_rect(mask, rect_x, rect_y, rect_w, rect_h, radius, 0.0, (1.0, 1.0, 1.0, 1.0))
     if tail:
-        pg_draw.polygon(mask, (255, 255, 255, 255), tail)
-    mask.fill(cfg.background.rgba, special_flags=BLEND_RGBA_MULT)
-    layer.blit(mask, (0, 0))
+        (ax, ay), (bx, by), (cx, cy) = tail
+        gpu.draw_triangles(
+            mask,
+            [
+                (
+                    ax, ay, 1.0, 1.0, 1.0, 1.0,
+                    bx, by, 1.0, 1.0, 1.0, 1.0,
+                    cx, cy, 1.0, 1.0, 1.0, 1.0,
+                )
+            ],
+        )
 
+    # 2. Tint the mask in a single blended pass.
+    layer = Surface(layer_size)
+    gpu.clear(layer, (0, 0, 0, 0))
+    lw, lh = layer_size
+    gpu.blit_texture(
+        layer,
+        mask.texture,
+        (0.0, 0.0, float(lw), float(lh)),
+        (0.0, 0.0, float(lw), float(lh)),
+        layer_size,
+        tint=_color_tuple(cfg.background),
+    )
+
+    # 3. Outline (skipping the body edge where the tail joins), then tail edges.
     border = cfg.border_color
     if border is not None and border_width > 0:
-        stroke = Surface(layer.get_size(), SRCALPHA)
+        border_rgba = _color_tuple(border)
         if tail:
-            # Omit the body outline where the tail joins it, so the tail
-            # flows out of the bubble instead of being crossed by a line.
             cut0 = round(min(tail[0][0], tail[1][0]))
             cut1 = round(max(tail[0][0], tail[1][0]))
-            layer_w, layer_h = layer.get_size()
-            for clip in (
-                PygameRect(0, 0, max(0, cut0), layer_h),
-                PygameRect(min(layer_w, cut1), 0, max(0, layer_w - cut1), layer_h),
-            ):
-                stroke.set_clip(clip)
-                pg_draw.rect(
-                    stroke, border.rgba, rect, border_width,
-                    border_radius=radius,
+            for clip_x, clip_w in ((0, cut0), (cut1, lw - cut1)):
+                if clip_w <= 0:
+                    continue
+                gpu.set_scissor(layer, (clip_x, 0, clip_w, lh))
+                gpu.draw_rounded_rect(
+                    layer, rect_x, rect_y, rect_w, rect_h, radius, border_width, border_rgba
                 )
-            stroke.set_clip(None)
+            gpu.reset_scissor()
         else:
-            pg_draw.rect(
-                stroke, border.rgba, rect, border_width,
-                border_radius=radius,
+            gpu.draw_rounded_rect(
+                layer, rect_x, rect_y, rect_w, rect_h, radius, border_width, border_rgba
             )
-        layer.blit(stroke, (0, 0))
         if tail:
-            apex = tail[2]
+            apex = Vec2(*tail[2])
+            line_canvas = Canvas(layer)
             for base in tail[:2]:
-                pg_draw.line(layer, border.rgba, base, apex, border_width)
+                line_canvas.line(Vec2(*base), apex, border, width=border_width)
     return layer, pixel_origin, origin
 
 

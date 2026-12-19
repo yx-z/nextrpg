@@ -3,11 +3,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+os.environ.setdefault("NEXTRPG_HEADLESS", "1")
 
-import pygame
 import pytest
+from PIL import Image, ImageDraw
 
 from nextrpg import (
     Config,
@@ -16,26 +15,14 @@ from nextrpg import (
     Size,
     StaticCharacterDrawing,
     WindowConfig,
+    gpu,
 )
-
-
-def _clear_after_pygame_quit() -> None:
-    # Game.close() calls pygame.quit(), which invalidates cached Font and
-    # display-format surfaces; drop the library's caches before re-initializing.
-    from nextrpg import clear_caches
-
-    clear_caches()
+from nextrpg.gpu import Surface
 
 
 def ensure_display() -> None:
-    was_quit = not pygame.display.get_init() or not pygame.font.get_init()
-    if not pygame.display.get_init():
-        pygame.display.init()
-    if was_quit:
-        _clear_after_pygame_quit()
-        pygame.font.init()
-    if pygame.display.get_surface() is None:
-        pygame.display.set_mode((1280, 720))
+    """Make sure an OpenGL context exists (headless hidden window if needed)."""
+    gpu.ensure_context()
 
 
 @pytest.fixture(autouse=True)
@@ -45,11 +32,17 @@ def _display():
 
 
 @pytest.fixture(scope="session")
-def screen() -> pygame.Surface:
+def screen() -> Surface:
     ensure_display()
-    surface = pygame.display.get_surface()
-    assert surface is not None
-    return surface
+    return Surface((1280, 720))
+
+
+def _save_png(path: Path, size: tuple[int, int], fills) -> None:
+    image = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    for box, color in fills:
+        draw.rectangle((box[0], box[1], box[2] - 1, box[3] - 1), fill=color)
+    image.save(path)
 
 
 def small_config() -> Config:
@@ -137,20 +130,30 @@ WIDGET_XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 @pytest.fixture
 def assets(tmp_path: Path):
-    tiles = pygame.Surface((96, 48), pygame.SRCALPHA)
-    tiles.fill((40, 160, 60, 255), pygame.Rect(0, 0, 48, 48))
-    tiles.fill((120, 80, 200, 255), pygame.Rect(48, 0, 48, 48))
-    pygame.image.save(tiles, tmp_path / "tiles.png")
-
-    bg = pygame.Surface((640, 360))
-    bg.fill((20, 30, 60))
-    bg.fill((200, 180, 60), pygame.Rect(10, 10, 40, 40))
-    pygame.image.save(bg, tmp_path / "bg.png")
-
-    actor = pygame.Surface((16, 32), pygame.SRCALPHA)
-    actor.fill((230, 230, 240, 255), pygame.Rect(0, 0, 16, 32))
-    actor.fill((40, 40, 60, 255), pygame.Rect(4, 2, 8, 6))
-    pygame.image.save(actor, tmp_path / "actor.png")
+    _save_png(
+        tmp_path / "tiles.png",
+        (96, 48),
+        [
+            ((0, 0, 48, 48), (40, 160, 60, 255)),
+            ((48, 0, 96, 48), (120, 80, 200, 255)),
+        ],
+    )
+    _save_png(
+        tmp_path / "bg.png",
+        (640, 360),
+        [
+            ((0, 0, 640, 360), (20, 30, 60, 255)),
+            ((10, 10, 50, 50), (200, 180, 60, 255)),
+        ],
+    )
+    _save_png(
+        tmp_path / "actor.png",
+        (16, 32),
+        [
+            ((0, 0, 16, 32), (230, 230, 240, 255)),
+            ((4, 2, 12, 8), (40, 40, 60, 255)),
+        ],
+    )
 
     (tmp_path / "map_a.tmx").write_text(MAP_A_XML, "utf-8")
     (tmp_path / "map_a_no_move.tmx").write_text(MAP_A_NO_MOVE_XML, "utf-8")

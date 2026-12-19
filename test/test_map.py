@@ -1,9 +1,8 @@
 from dataclasses import dataclass
 from enum import auto
 
-import pygame
 import pytest
-from pygame import Surface
+from pyglet.window import key
 
 from nextrpg import (
     DISMISS_EVENT,
@@ -33,6 +32,7 @@ from nextrpg import (
     savable,
     story,
 )
+from nextrpg.gpu import Surface
 
 
 class ItemKey(BaseItemKey):
@@ -144,7 +144,7 @@ def finish_story(world: World, scene: MapScene, limit: int = 300) -> None:
     for _ in range(limit):
         if scene.runner is None:
             return
-        world.dispatch(KeyDown(pygame.K_RETURN))
+        world.dispatch(KeyDown(key.RETURN))
         world.tick(1 / 60)
     assert scene.runner is None, "story did not finish within the frame budget"
 
@@ -250,10 +250,10 @@ def test_map_scene_builds_characters_and_draws(assets):
     )
     assert pixels > 0
     # F3 toggles the debug overlay and debug drawing executes without errors.
-    world.dispatch(KeyDown(pygame.K_F3))
+    world.dispatch(KeyDown(key.F3))
     assert world.debug_enabled
     world.tick(1 / 60)
-    world.dispatch(KeyDown(pygame.K_F3))
+    world.dispatch(KeyDown(key.F3))
     assert not world.debug_enabled
 
     # A map with no map_id cannot be saved.
@@ -309,7 +309,7 @@ def test_player_movement_collision_and_stop(assets):
     world = make_world()
     world.set_scene(scene)
 
-    world.dispatch(KeyDown(pygame.K_RIGHT))
+    world.dispatch(KeyDown(key.RIGHT))
     for _ in range(5):
         world.tick(1 / 60)
     assert scene.player.moving
@@ -325,11 +325,11 @@ def test_player_movement_collision_and_stop(assets):
 
     # The NPC is blocking: walking up must stop before overlapping Gale's
     # collision rect at (96, 66).
-    world.dispatch(KeyUp(pygame.K_RIGHT))
+    world.dispatch(KeyUp(key.RIGHT))
     world.tick(1 / 60)
     assert not scene.player.moving
     scene.player.pos = Vec2(96, 120)
-    world.dispatch(KeyDown(pygame.K_UP))
+    world.dispatch(KeyDown(key.UP))
     for _ in range(120):
         world.tick(1 / 60)
     assert 66 < scene.player.pos.y < 100
@@ -343,8 +343,8 @@ def test_player_moves_diagonally_with_eight_way_keyboard_input(assets):
     world.set_scene(scene)
     start = scene.player.pos
 
-    world.dispatch(KeyDown(pygame.K_RIGHT))
-    world.dispatch(KeyDown(pygame.K_DOWN))
+    world.dispatch(KeyDown(key.RIGHT))
+    world.dispatch(KeyDown(key.DOWN))
     for _ in range(12):
         world.tick(1 / 60)
     pos = scene.player.pos
@@ -357,14 +357,14 @@ def test_player_moves_diagonally_with_eight_way_keyboard_input(assets):
     assert scene.player.direction is Direction.DOWN_RIGHT
 
     # Releasing one axis falls back to the cardinal direction.
-    world.dispatch(KeyUp(pygame.K_DOWN))
+    world.dispatch(KeyUp(key.DOWN))
     world.tick(1 / 60)
     assert scene.player.direction is Direction.RIGHT
     y = scene.player.pos.y
     world.tick(1 / 60)
     assert scene.player.pos.y == y
     assert scene.player.direction is Direction.RIGHT
-    world.dispatch(KeyUp(pygame.K_RIGHT))
+    world.dispatch(KeyUp(key.RIGHT))
 
 
 def test_diagonal_facing_confirm_target(assets):
@@ -418,7 +418,7 @@ def test_confirm_event_runs_dialogue_and_dismisses(assets):
     assert scene.focus_npc is not None
     assert scene.focus_npc.unique_name == "Gale"
 
-    world.dispatch(KeyDown(pygame.K_z))
+    world.dispatch(KeyDown(key.Z))
     assert scene.runner is not None
     assert isinstance(scene.runner.effect, Say)
     assert scene.runner.effect._name == "Gale"
@@ -434,7 +434,7 @@ def test_confirm_event_runs_dialogue_and_dismisses(assets):
 
     # Dismissed events never trigger again.
     scene.player.direction = Direction.UP
-    world.dispatch(KeyDown(pygame.K_z))
+    world.dispatch(KeyDown(key.Z))
     assert scene.runner is None
 
 
@@ -455,11 +455,11 @@ def test_confirm_requires_facing_and_range(assets):
     world = make_world()
     world.set_scene(scene)
     scene.player.direction = Direction.DOWN
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert scene.runner is None
     scene.player.direction = Direction.UP
     scene.player.pos = Vec2(96, 30)
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert scene.runner is None
 
 
@@ -509,7 +509,7 @@ def test_fruit_tile_event_fades_character_and_updates_inventory(assets):
     # Stand just below the fruit, facing it (fruit bottom-centre is y=100).
     scene.player.pos = Vec2(174, 152)
     scene.player.direction = Direction.UP
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert scene.runner is not None
     for _ in range(120):
         world.tick(1 / 60)
@@ -555,7 +555,7 @@ def test_game_save_roundtrip_restores_map_player_and_npc_state(assets, maps, tmp
     scene = maps["a"](player, world.state).build()
     world.set_scene(scene)
     scene.player.direction = Direction.UP
-    world.dispatch(KeyDown(pygame.K_z))
+    world.dispatch(KeyDown(key.Z))
     assert scene.runner is not None
     world.tick(1 / 60)
     finish_story(world, scene)

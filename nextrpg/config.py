@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Self
 
-import pygame as _pygame
+from pyglet.window import key as _key
 
 from nextrpg.color import BLACK, BLUE, WHITE, Color
 from nextrpg.geometry import Size
@@ -37,16 +37,16 @@ class WindowConfig:
 
 @dataclass(frozen=True, slots=True)
 class KeyConfig:
-    left: KeyCodes = (_pygame.K_LEFT, _pygame.K_a)
-    right: KeyCodes = (_pygame.K_RIGHT, _pygame.K_d)
-    up: KeyCodes = (_pygame.K_UP, _pygame.K_w)
-    down: KeyCodes = (_pygame.K_DOWN, _pygame.K_s)
-    confirm: KeyCodes = (_pygame.K_RETURN, _pygame.K_SPACE, _pygame.K_z)
-    cancel: KeyCodes = (_pygame.K_ESCAPE, _pygame.K_TAB, _pygame.K_x)
-    menu: KeyCodes = (_pygame.K_ESCAPE, _pygame.K_x)
-    debug_toggle: KeyCodes = _pygame.K_F3
-    fullscreen_toggle: KeyCodes = _pygame.K_F1
-    fps_toggle: KeyCodes = _pygame.K_F2
+    left: KeyCodes = (_key.LEFT, _key.A)
+    right: KeyCodes = (_key.RIGHT, _key.D)
+    up: KeyCodes = (_key.UP, _key.W)
+    down: KeyCodes = (_key.DOWN, _key.S)
+    confirm: KeyCodes = (_key.RETURN, _key.SPACE, _key.Z)
+    cancel: KeyCodes = (_key.ESCAPE, _key.TAB, _key.X)
+    menu: KeyCodes = (_key.ESCAPE, _key.X)
+    debug_toggle: KeyCodes = _key.F3
+    fullscreen_toggle: KeyCodes = _key.F1
+    fps_toggle: KeyCodes = _key.F2
 
 
 @dataclass(frozen=True, slots=True)

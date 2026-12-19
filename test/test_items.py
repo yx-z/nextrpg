@@ -9,6 +9,7 @@ from nextrpg import (
     decode,
     encode,
 )
+from nextrpg.gpu import Surface
 
 
 class ItemKey(BaseItemKey):
@@ -17,7 +18,7 @@ class ItemKey(BaseItemKey):
 
 
 def test_item_config_lookup_and_icon():
-    icon = Drawing(__import__("pygame").Surface((8, 8)))
+    icon = Drawing(Surface((8, 8)))
     fruit = Item(ItemKey.FRUIT, "fruit", icon=icon)
     sword = Item(ItemKey.SWORD, "sword")
     cfg = ItemConfig((fruit,))

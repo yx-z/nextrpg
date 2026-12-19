@@ -1,4 +1,4 @@
-"""RGBA colour value with pygame helpers."""
+"""RGBA colour value with small blending/rendering helpers."""
 
 from __future__ import annotations
 

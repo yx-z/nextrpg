@@ -12,9 +12,9 @@ the mutable game world.
 pip install nextrpg
 ```
 
-> Requires Python 3.12+ (same version as the pygbag / pygame-web wasm runtime,
-> so the same code runs on desktop and in the browser). Runtime dependencies
-> are only `pygame-ce` and `pytmx`.
+> Requires Python 3.12+. Runtime dependencies are only `pyglet` (OpenGL
+> rendering and audio), `pillow` (image/font rasterization) and `pytmx` (Tiled
+> maps). Desktop-only — there is no browser build.
 
 ## How it is put together
 
@@ -35,8 +35,11 @@ Tiled .tmx      PlayerSpec   Save / load
   rebuild them.
 - **World** — `World` owns the scene stack, the `maps` table, audio, config and
   logging. Transitions are ordinary overlay `Scene`s on the stack.
-- **Renderer** — immediate-mode `Canvas` plus `Drawing` / `Text` / `CharacterDrawing`.
-  No module-level globals: configuration is explicit, reached through
+- **Renderer** — immediate-mode `Canvas` over a GPU/OpenGL backend (`nextrpg.gpu`,
+  built on pyglet): every surface is an RGBA texture, shapes and rounded
+  rectangles are signed-distance shaders, sprites are textured quads, text is
+  rasterized with Pillow and the Gaussian blur is a two-pass shader. No
+  module-level globals: configuration is explicit, reached through
   `world.config` (also stored on a scene as `scene.config`).
 
 ## Quick start
@@ -94,38 +97,40 @@ game.start()
 with the `World` if it requires a positional argument, otherwise with no
 arguments); the entry callable may return a `(Scene, GameState)` pair. The
 `maps` iterable holds the `@map_scene` factories that `GameSave.restore` uses to
-rebuild a saved map. For the web / [pygbag](https://pygame-web.github.io/) build,
-drive the same loop with `await game.start_web()` (see
-[Running on the web](#running-on-the-web)).
+rebuild a saved map. `game.start()` runs the desktop loop; `game.tick(dt)` and
+`game.post_event(event)` drive it from tests.
 
-## Running on the web
+## Menus and panels
 
-`nextrpg` runs under [pygbag](https://pygame-web.github.io/) on CPython 3.12
-compiled to WebAssembly. The repository ships a ready-to-use web entry at the
-top level:
+Menus are declarative: a `PanelSpec` names a rectangle from a Tiled map and
+lays its buttons out inside it. A button's `on_click` can be an action value
+(`GoTo`, `QuitGame`, `AddChildWidget`, `ReplaceWidget`) or a callback taking
+`(button, state)` (or fewer arguments if unused).
 
-```bash
-# from the repository root
-uvx --from pygbag pygbag --disable-sound-format-error main.py           # build + serve http://localhost:8000
-uvx --from pygbag pygbag --build --disable-sound-format-error main.py   # build only -> build/web
-uvx --from pygbag pygbag --build --archive --disable-sound-format-error main.py  # build/web.zip for itch.io
+```python
+from nextrpg import AddChildWidget, ButtonSpec, GoTo, PanelScene, PanelSpec, QuitGame, ScrollDirection
+
+def title(world):
+    return PanelScene.from_tmx(
+        TMX_DIR / "title.tmx",
+        PanelSpec(
+            "buttons",
+            direction=ScrollDirection.HORIZONTAL,
+            widgets=(
+                ButtonSpec("start", GoTo(start_game)),
+                ButtonSpec("load", open_save_panel(load_game)),
+                ButtonSpec("exit", QuitGame()),
+            ),
+        ),
+        style=world.config.text,
+        background="background",
+    )
 ```
 
-- `main.py` is the web/asyncio entry (`asyncio.run(GAME.start_web())`); desktop
-  entry stays `example/local_main.py` (`GAME.start()`).
-- The app root is the repository root so the bundle contains both `example/`
-  and `nextrpg/`. `pygbag.ini` excludes `test/`, `.venv/`, `build/`, etc.
-- The example uses MP3 music/sfx; pygbag 0.9.x warns about that format. Either
-  add `--disable-sound-format-error` or convert the files in
-  `example/scene/audio/` to OGG.
-- **Serve with pygbag's own dev server** (or any host that sets the required
-  COOP/COEP headers and serves the pygbag CDN same-origin). Opening
-  `build/web/index.html` from a plain static server with
-  `Cross-Origin-Embedder-Policy: require-corp` blocks the CDN's WASM files;
-  pygbag's server proxies those URLs for you.
-- The first load downloads the CPython/pygame wasm runtime from the pygame-web
-  CDN, then shows **“Ready to start! Please click/touch page”**; click once to
-  unlock audio and boot the game.
+`open_save_panel(click_slot)` is an ordinary function returning a click
+callback that returns `AddChildWidget(save_panel(...))`; saving from a slot
+returns `ReplaceWidget(save_slot_button(...))` to refresh that one button.
+The complete version lives in [example/component/](example/component/).
 
 ## Story DSL
 
@@ -237,10 +242,10 @@ Press **F1** to toggle fullscreen (`KeyConfig.fullscreen_toggle`) and **F2** to
 toggle the FPS readout in the window title (`KeyConfig.fps_toggle`);
 `WindowConfig.show_fps_in_title=True` turns the readout on from the start.
 
-Fonts are resolved through `pygame.font.SysFont`, so asking for `bold=True`
-picks the real bold face (e.g. `msjhbd.ttc` for Microsoft JhengHei) instead of
-synthetically emboldening the light face; a file path can also be passed as
-`TextConfig.font`.
+Fonts are resolved through the system font registry (Windows) and rasterized
+by Pillow, so asking for `bold=True` picks the real bold face (e.g. `msjhbd.ttc`
+for Microsoft JhengHei) instead of synthetically emboldening the light face; a
+file path can also be passed as `TextConfig.font`.
 
 ## Saving and loading
 
@@ -273,9 +278,7 @@ are recorded automatically.
 The full example game lives in [example/](example/):
 
 ```bash
-python example/local_main.py   # desktop window (blocking loop)
-python main.py                 # same game on the asyncio loop (desktop or web)
-uvx --from pygbag pygbag main.py   # run in the browser (see "Running on the web")
+python main.py        # desktop window (same as python example/local_main.py)
 ```
 
 - [example/game.py](example/game.py) — config and `Game` entry point
@@ -318,32 +321,36 @@ pip install -r requirements-dev.txt
 PYTHONPATH=. python -m pytest -q
 ```
 
-The test suite runs headless with SDL's dummy drivers (`SDL_VIDEODRIVER=dummy`,
-`SDL_AUDIODRIVER=dummy`), which `test/conftest.py` sets up automatically. It
-passes on Python 3.12 (the pygbag runtime version) as well as newer versions.
+The test suite sets `NEXTRPG_HEADLESS=1` in `test/conftest.py`, which makes
+`Game` use a hidden 1×1 window with a real offscreen OpenGL context (the same
+shaders, framebuffers and pixel readback as the visible window).
 
 ### Performance notes
 
 The renderer is built to stay cheap per frame:
 
-- Static background tiles are baked into one `convert_alpha()` surface per
-  layer and only the visible viewport region is blitted.
+- Everything draws through OpenGL 3.3 shaders on texture-backed framebuffers:
+  one batched quad per image/glyph, one SDF quad per rounded rectangle/circle,
+  and no per-pixel CPU work in the engine.
+- Static background tiles are baked into one GPU texture per layer and only
+  the visible viewport region is blitted.
 - Foreground tiles are pre-sorted by their bottom edge; each frame they are
   merged with the few visible characters instead of re-sorting the whole map,
   and off-screen tiles are culled.
-- Translucent rounded rectangles (buttons, panels, the dialogue bubble) are
-  rendered once and cached; alpha blits temporarily set surface alpha instead of
-  copying surfaces.
-- Rendered text glyphs, layouts and shape layers are LRU-cached, so typewriter
-  effects and HUD/debug text do not re-rasterize unchanged strings.
-- At the logical `WindowConfig.size` the world renders straight onto the window
-  surface (zero copy). Resized/fullscreen windows render to a native-resolution
-  target and blit it 1:1 at the letterbox offset — no `smoothscale` composite;
-  scaled sprite surfaces are cached per scale factor.
+- Uploaded surfaces are premultiplied once; blending is `ONE, ONE_MINUS_SRC_ALPHA`
+  so faded/translucent sprites need no per-draw copies.
+- Rendered text glyphs and layouts are LRU-cached, and high-DPI canvases
+  rasterize glyphs at native pixel size instead of upscaling bitmaps.
+- At the logical `WindowConfig.size` the world renders directly into the
+  window-sized target; resized/fullscreen windows render to a native-resolution
+  target and composite it 1:1 with letterbox bars (no CPU scaling).
 - The menu overlay backdrop is snapshotted and blurred once per open (and
-  rebuilt on resize): `blur_surface` runs three separable `box_blur` passes
-  (a Gaussian-quality approximation, far faster than `gaussian_blur`'s true 2D
-  convolution) at half resolution for frames over one megapixel.
+  rebuilt on resize): `blur_surface` runs a true separable Gaussian in two
+  fragment-shader passes (up to 48 taps per side, sigma = radius / 2).
+- The dialogue bubble's body + slanted tail are built at native pixel scale,
+  cached while the geometry is unchanged, and tinted from a single mask so
+  translucent bubble colours never double-blend at the tail seam.
 
-`nextrpg.clear_caches()` (called by `Game.close()`) drops all of these caches
-after `pygame.quit()` so a new `Game` can be created in the same process.
+`nextrpg.clear_caches()` (called by `Game.close()`) drops textures, font and
+layout caches, parsed maps and shader objects so a new `Game` can be created in
+the same process after its window context is destroyed.

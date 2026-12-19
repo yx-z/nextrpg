@@ -1,5 +1,4 @@
-import pygame
-from pygame import Surface
+from pyglet.window import key
 
 from nextrpg import (
     AddChildWidget,
@@ -27,6 +26,7 @@ from nextrpg import (
     WindowConfig,
     World,
 )
+from nextrpg.gpu import Surface
 
 
 def make_world(config=None) -> World:
@@ -66,7 +66,7 @@ def test_button_measures_label_once_and_caches_shadow_style(monkeypatch):
     assert button._shadow_label.runs[0].style.font == style.font
     assert button._shadow_label.runs[0].style.size == style.size
 
-    surface = Surface((100, 40), pygame.SRCALPHA)
+    surface = Surface((100, 40))
     button.draw(Canvas(surface))
     button.selected = True
     button.draw(Canvas(surface), alpha=0.5)
@@ -80,7 +80,7 @@ def test_image_layer_prefers_hi_res_sibling(assets):
     # "@2x" sibling supplies native pixels for high-DPI render targets.
     big = Surface((1280, 720))
     big.fill((10, 20, 30))
-    pygame.image.save(big, assets["dir"] / "bg@2x.png")
+    big.save(assets["dir"] / "bg@2x.png")
 
     drawing = WidgetLoader(assets["widget_tmx"]).image_layer("background")
     assert isinstance(drawing, Drawing)
@@ -141,16 +141,16 @@ def test_horizontal_panel_layout_and_draw(assets):
     assert first.scene is scene
 
     # Right selects next, wrapping with loop=True.
-    world.dispatch(KeyDown(pygame.K_RIGHT))
+    world.dispatch(KeyDown(key.RIGHT))
     assert panel.selected == 1
-    world.dispatch(KeyDown(pygame.K_RIGHT))
+    world.dispatch(KeyDown(key.RIGHT))
     assert panel.selected == 0
-    world.dispatch(KeyDown(pygame.K_RIGHT))
+    world.dispatch(KeyDown(key.RIGHT))
     assert panel.selected == 1
-    world.dispatch(KeyDown(pygame.K_LEFT))
+    world.dispatch(KeyDown(key.LEFT))
     assert panel.selected == 0
     # Confirm activates the selected button with (button, state).
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert calls == [("alpha", world.state)]
 
     # Mouse hover and click.
@@ -184,10 +184,10 @@ def test_panel_loop_false_and_vertical_scroll(assets):
     world = make_world()
     world.set_scene(scene)
     # Up at the top does nothing (loop=False).
-    world.dispatch(KeyDown(pygame.K_UP))
+    world.dispatch(KeyDown(key.UP))
     assert panel.selected == 0
     for _ in range(12):
-        world.dispatch(KeyDown(pygame.K_DOWN))
+        world.dispatch(KeyDown(key.DOWN))
         world.tick(1 / 60)
     assert panel.selected == 7
     for _ in range(20):
@@ -233,24 +233,24 @@ def test_child_panel_replace_widget_and_cancel(assets):
     )
     world = make_world()
     world.set_scene(scene)
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert panel._child is not None
     child = panel._child
     assert [b.spec.label for b in child.buttons] == ["old", "second"]
     assert panel.active_panel is child
     # Input goes to the child while it is open.
-    world.dispatch(KeyDown(pygame.K_DOWN))
+    world.dispatch(KeyDown(key.DOWN))
     assert child.selected == 1
-    world.dispatch(KeyDown(pygame.K_UP))
+    world.dispatch(KeyDown(key.UP))
     assert child.selected == 0
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     child = panel._child
     assert replaced == ["old"]
     assert child.buttons[0].spec.label == "updated"
     # Cancel closes the child, then the parent handles input again.
-    world.dispatch(KeyDown(pygame.K_ESCAPE))
+    world.dispatch(KeyDown(key.ESCAPE))
     assert panel._child is None
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert panel._child is not None
 
 
@@ -265,10 +265,10 @@ def test_panel_enter_animation(assets):
     panel.elapsed = 0.0
     assert not panel.ready
     panel._world = world = make_world()
-    assert panel.handle(KeyDown(pygame.K_RETURN), world)
+    assert panel.handle(KeyDown(key.RETURN), world)
     panel.update(1.0, world)
     assert panel.ready
-    assert panel.handle(KeyDown(pygame.K_RETURN), world)
+    assert panel.handle(KeyDown(key.RETURN), world)
 
 
 def test_go_to_and_quit_game_actions(assets):
@@ -296,13 +296,13 @@ def test_go_to_and_quit_game_actions(assets):
     )
     world = make_world()
     world.set_scene(scene)
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert isinstance(world.current_scene, TargetScene)
     assert target == [world]
 
     world.set_scene(scene)
-    world.dispatch(KeyDown(pygame.K_RIGHT))
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RIGHT))
+    world.dispatch(KeyDown(key.RETURN))
     assert not world.running
 
 
@@ -320,7 +320,7 @@ def test_invalid_callback_result_raises(assets):
     import pytest
 
     with pytest.raises(TypeError):
-        world.dispatch(KeyDown(pygame.K_RETURN))
+        world.dispatch(KeyDown(key.RETURN))
 
 
 def test_menu_overlay_backdrop_and_close(assets):
@@ -371,17 +371,17 @@ def test_menu_overlay_backdrop_and_close(assets):
     assert overlay.panel.ready
 
     # Confirm activates "save", whose callback can see its parent scene.
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RETURN))
     assert events == [(parent_scene, world)]
 
     # Open a child panel; the first cancel closes it, the second closes the menu.
-    world.dispatch(KeyDown(pygame.K_RIGHT))
-    world.dispatch(KeyDown(pygame.K_RETURN))
+    world.dispatch(KeyDown(key.RIGHT))
+    world.dispatch(KeyDown(key.RETURN))
     assert overlay.panel._child is not None
-    world.dispatch(KeyDown(pygame.K_ESCAPE))
+    world.dispatch(KeyDown(key.ESCAPE))
     assert overlay.panel._child is None
     assert world.current_scene is overlay
-    world.dispatch(KeyDown(pygame.K_ESCAPE))
+    world.dispatch(KeyDown(key.ESCAPE))
     assert world.current_scene is parent_scene
 
 
