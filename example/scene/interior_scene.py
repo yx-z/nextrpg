@@ -18,7 +18,6 @@ from nextrpg import (
     NpcSpec,
     PlayerSpec,
     Text,
-    config,
     cutscene,
     map_scene,
     savable,
@@ -58,7 +57,7 @@ def greet_npc(file: str, name: str) -> NpcSpec:
 @story
 def enter_room(player, npc, scene, state) -> Literal[DISMISS_EVENT]:
     # Sound effect triggered by the story.
-    alert_sound().play()
+    alert_sound().play(scene.world.audio)
 
     # Messages on screen.
     scene: "You've entered this room!"
@@ -79,7 +78,7 @@ class StatefulGreet:
     # Adds widescreen/cutscene bars while this story runs.
     @cutscene
     def __call__(self, player, npc, scene, state) -> Any:
-        cfg = config().say.text_style
+        cfg = scene.world.config.say_text_style
         scene["Interior Scene"]: (  # noqa: B032 - DSL dialogue annotation
             Text("Greetings!", cfg.with_size(40))
             + Text("This is...\n a sample ", cfg)

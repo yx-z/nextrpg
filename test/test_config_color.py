@@ -8,8 +8,6 @@ from nextrpg import (
     SayConfig,
     TextConfig,
     WindowConfig,
-    config,
-    using_config,
 )
 from nextrpg.geometry import Size
 
@@ -38,15 +36,14 @@ def test_color_hex_and_mix():
     assert BLACK.mix(WHITE, 1) == WHITE
 
 
-def test_config_context_isolation():
-    default = config()
+def test_config_defaults_are_independent_instances():
+    first = Config()
     other = Config(window=WindowConfig(title="other", size=Size(320, 240)))
-    with using_config(other):
-        assert config() is other
-        assert config().window.title == "other"
-        assert config().window.size == Size(320, 240)
-    assert config() is default
-    assert config().window.title == "nextrpg"
+    assert first.window.title == "nextrpg"
+    assert first.window.size == Size(1280, 720)
+    assert other.window.title == "other"
+    assert other.window.size == Size(320, 240)
+    assert first != other
 
 
 def test_text_config_immutable_helpers():
@@ -59,13 +56,16 @@ def test_text_config_immutable_helpers():
     assert changed.line_spacing == 2
 
 
-def test_say_config_styles_default_to_config_text():
+def test_say_styles_resolve_from_the_owning_config():
     cfg = Config(text=TextConfig(font="Courier", size=14, color=WHITE))
-    with using_config(cfg):
-        say = SayConfig()
-        assert say.text_style.font == "Courier"
-        assert say.text_style.color == BLACK
-        assert say.name_style.color.a == 255
-        custom = SayConfig(text=TextConfig(size=30), name_text=TextConfig(size=10))
-        assert custom.text_style.size == 30
-        assert custom.name_style.size == 10
+    assert cfg.say_text_style.font == "Courier"
+    assert cfg.say_text_style.color == BLACK
+    assert cfg.say_name_style.color.a == 255
+    custom = Config(
+        text=cfg.text,
+        say=SayConfig(text=TextConfig(size=30), name_text=TextConfig(size=10)),
+    )
+    assert custom.say_text_style.size == 30
+    assert custom.say_name_style.size == 10
+    # A different config is unaffected (no ambient state).
+    assert cfg.say_text_style.size == 14

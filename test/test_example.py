@@ -23,10 +23,8 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
     from example.component.menu import MENU_CONFIG
     from example.component.title import title
     from example.item.item import ITEM_CONFIG
-
-    # Importing the map modules registers their @map_scene factories.
-    from example.scene import exterior_scene as _exterior  # noqa: F401
-    from example.scene import interior_scene as _interior  # noqa: F401
+    from example.scene.exterior_scene import exterior_scene
+    from example.scene.interior_scene import interior_scene
 
     cfg = Config(
         window=WindowConfig(size=Size(1280, 720), resizable=False),
@@ -36,12 +34,11 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
         save=SaveConfig(directory=tmp_path),
         transition=TransitionConfig(fade_duration=0.0),
     )
-    game = Game(title, config=cfg)
+    game = Game(title, config=cfg, maps=(exterior_scene, interior_scene))
     world = game.world
     game.tick(1 / 60)
     assert isinstance(world.current_scene, PanelScene)
-    # The entry scene is built inside the game's config scope, so un-styled
-    # panels pick up the configured text style rather than the default.
+    # The title factory builds its panel from ``world.config``.
     assert world.current_scene.panel.style == cfg.text
     assert [b.spec.label for b in world.current_scene.panel.buttons] == [
         "start",
@@ -101,7 +98,9 @@ def test_example_title_start_travel_menu_save_and_restore(tmp_path):
     assert saved.map_id == "interior"
     assert saved.player_position == interior.player.pos
 
-    restored_scene, _restored_state = saved.restore()
+    restored_scene, _restored_state = saved.restore(
+        world.config, maps=world.maps
+    )
     assert restored_scene.spec.map_id == "interior"
     restored_gale = next(
         n for n in restored_scene.npcs if n.unique_name == "Gale"

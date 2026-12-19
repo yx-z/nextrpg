@@ -21,7 +21,6 @@ from nextrpg import (
     WindowConfig,
     WindowResized,
     World,
-    config,
 )
 from nextrpg.drawing import Canvas
 
@@ -44,7 +43,7 @@ class RecordingScene(Scene):
 
     def update(self, dt: float, world: World) -> None:
         self.updates += 1
-        self.config_titles.append(config().window.title)
+        self.config_titles.append(world.config.window.title)
 
     def handle(self, event, world: World) -> None:
         self.handled.append(event)
@@ -109,16 +108,21 @@ def test_transition_go_fades_and_applies_factory():
 
     world.go(factory)
     assert built == []
-    # Input is consumed while transitioning.
+    # The fade is an overlay scene on top of the current scene; input is
+    # consumed while it runs.
+    assert world.scenes[0] is first and world.scene_below_overlay() is first
     world.dispatch(KeyDown(pygame.K_a))
     assert first.handled == []
     world.update(0.1)
-    assert world.current_scene is first
+    assert world.scenes[0] is first
     assert built == []
     world.update(0.15)
     assert built == [world]
-    assert world.current_scene is second
+    # The new scene was swapped in underneath the fade overlay.
+    assert world.scenes[0] is second
+    assert world.current_scene is not second
     world.update(0.25)
+    assert world.current_scene is second
     world.dispatch(KeyDown(pygame.K_b))
     assert isinstance(second.handled[-1], KeyDown)
 
@@ -238,7 +242,10 @@ def test_game_resize_scales_and_letterboxes_logical_frame():
     # The logical resolution (and therefore all scene layout) is unchanged.
     assert game.config.window.size == Size(320, 180)
     assert game.world.config.window.size == Size(320, 180)
-    assert game.screen.get_size() == (320, 180)
+    # The render target is allocated at native window pixels (1.25x), so
+    # text is rasterized sharply; layout still happens in 320x180 logical.
+    assert game.screen.get_size() == (400, 225)
+    assert game.screen is not game.window_surface
     assert game.screen is game.world.screen
     assert game.window_surface.get_size() == (400, 240)
     assert game.scale == pytest.approx(1.25)
@@ -254,6 +261,7 @@ def test_game_resize_scales_and_letterboxes_logical_frame():
     )
     game.tick(1 / 60)
     assert game.scale == 1.0
+    assert game.screen.get_size() == (320, 180)
     window = game.window_surface
     assert window.get_at((10, 90))[:3] == (0, 0, 0)
     assert window.get_at((160, 90))[:3] == (0, 60, 120)
@@ -314,10 +322,15 @@ def test_game_f1_toggles_fullscreen_and_f2_toggles_fps_title():
     game.tick(1 / 60)
     assert game.config.window.fullscreen is True
     assert game.world.config.window.fullscreen is True
-    # Fullscreen keeps the logical 320x180 frame and scales it to the display.
-    assert game.screen.get_size() == (320, 180)
+    # Fullscreen stretches to the desktop; the render target is allocated at
+    # the display's native pixels and layout stays in 320x180 logical units.
     win_w, win_h = game.window_surface.get_size()
-    assert game.scale == pytest.approx(min(win_w / 320, win_h / 180))
+    expected_scale = min(win_w / 320, win_h / 180)
+    assert game.scale == pytest.approx(expected_scale)
+    assert game.screen.get_size() == (
+        round(320 * expected_scale),
+        round(180 * expected_scale),
+    )
     # The toggle key is consumed by the window, not sent to the scene.
     assert not any(
         isinstance(e, KeyDown) and e.key == pygame.K_F1 for e in scene.handled
@@ -344,19 +357,19 @@ def test_game_f1_toggles_fullscreen_and_f2_toggles_fps_title():
     game.close()
 
 
-def test_game_entry_scene_builds_inside_game_config_scope():
+def test_game_entry_scene_factory_receives_world_with_game_config():
     seen = []
 
-    class StyleScene(RecordingScene):
-        def __init__(self) -> None:
+    class WorldAwareScene(RecordingScene):
+        def __init__(self, world: World) -> None:
             super().__init__()
-            seen.append(config().text)
+            seen.append(world.config.text)
 
     cfg = Config(
         text=TextConfig(font="Arial", size=17, bold=True),
         window=WindowConfig(size=Size(200, 120), resizable=False),
     )
-    game = Game(StyleScene, config=cfg)
+    game = Game(WorldAwareScene, config=cfg)
     _ = game.world  # triggers lazy initialization and entry building
     assert seen == [cfg.text]
     game.close()

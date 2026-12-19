@@ -28,11 +28,11 @@ from functools import wraps
 from types import GeneratorType, MethodType
 from typing import TYPE_CHECKING, Any
 
-from pygame import SRCALPHA, Surface
+from pygame import BLEND_RGBA_MULT, SRCALPHA, Surface
 from pygame import Rect as PygameRect
 from pygame import draw as pg_draw
 
-from nextrpg.color import Color
+from nextrpg.color import BLACK, BLUE, Color
 from nextrpg.config import CutsceneConfig, SayConfig
 from nextrpg.drawing import Canvas, Drawing, Text, TextLayout
 from nextrpg.geometry import Rect, Size, Vec2, clamp, ease_out
@@ -176,8 +176,66 @@ class AvatarPosition(Enum):
     RIGHT = auto()
 
 
-_TAIL_HEIGHT = 16.0
-_TAIL_HALF_WIDTH = 13.0
+def _build_bubble_layer(
+    bubble: Rect, tail_points: list[Vec2], cfg: SayConfig
+) -> tuple[Surface, Vec2]:
+    """Render the bubble body plus slanted tail into one cached RGBA layer."""
+    xs = [bubble.left, bubble.right, *(p.x for p in tail_points)]
+    ys = [bubble.top, bubble.bottom, *(p.y for p in tail_points)]
+    left = math.floor(min(xs)) - 1
+    top = math.floor(min(ys)) - 1
+    width = math.ceil(max(xs)) - left + 2
+    height = math.ceil(max(ys)) - top + 2
+    layer = Surface((max(1, width), max(1, height)), SRCALPHA)
+    origin = Vec2(left, top)
+    rect = PygameRect(
+        round(bubble.x - left),
+        round(bubble.y - top),
+        round(bubble.width),
+        round(bubble.height),
+    )
+    tail = [(round(p.x - left), round(p.y - top)) for p in tail_points]
+
+    # Fill as a solid silhouette, then tint it: drawing the tail and the body
+    # separately would double-blend the translucent colour where they overlap.
+    mask = Surface(layer.get_size(), SRCALPHA)
+    pg_draw.rect(mask, (255, 255, 255, 255), rect, border_radius=cfg.border_radius)
+    if tail:
+        pg_draw.polygon(mask, (255, 255, 255, 255), tail)
+    mask.fill(cfg.background.rgba, special_flags=BLEND_RGBA_MULT)
+    layer.blit(mask, (0, 0))
+
+    border = cfg.border_color
+    border_width = cfg.border_width
+    if border is not None and border_width > 0:
+        stroke = Surface(layer.get_size(), SRCALPHA)
+        if tail:
+            # Omit the body outline where the tail joins it, so the tail
+            # flows out of the bubble instead of being crossed by a line.
+            cut0 = round(min(tail[0][0], tail[1][0]))
+            cut1 = round(max(tail[0][0], tail[1][0]))
+            layer_w, layer_h = layer.get_size()
+            for clip in (
+                PygameRect(0, 0, max(0, cut0), layer_h),
+                PygameRect(min(layer_w, cut1), 0, max(0, layer_w - cut1), layer_h),
+            ):
+                stroke.set_clip(clip)
+                pg_draw.rect(
+                    stroke, border.rgba, rect, border_width,
+                    border_radius=cfg.border_radius,
+                )
+            stroke.set_clip(None)
+        else:
+            pg_draw.rect(
+                stroke, border.rgba, rect, border_width,
+                border_radius=cfg.border_radius,
+            )
+        layer.blit(stroke, (0, 0))
+        if tail:
+            apex = tail[2]
+            for base in tail[:2]:
+                pg_draw.line(layer, border.rgba, base, apex, border_width)
+    return layer, origin
 
 
 class Say(Effect):
@@ -193,6 +251,8 @@ class Say(Effect):
         self.message = message
         self.options = options
         self._cfg: SayConfig | None = None
+        self._text_style: Any = None
+        self._name_style: Any = None
         self._position = AvatarPosition.LEFT
         self._name_override: str | None = None
         self._avatar_override: Drawing | None = None
@@ -236,13 +296,16 @@ class Say(Effect):
                         "Drawing or int (milliseconds)."
                     )
         self._cfg = cfg
+        app_config = scene.world.config
+        self._text_style = cfg.text or app_config.text.with_color(BLACK)
+        self._name_style = cfg.name_text or self._text_style.with_color(BLUE)
         self._position = position
         self._name_override = name_override
         self._avatar_override = avatar_override
 
         message = self.message
         if isinstance(message, str):
-            self._text = Text(message, cfg.text_style)
+            self._text = Text(message, self._text_style)
         elif isinstance(message, Drawing):
             self._text = Text(message)
         elif isinstance(message, Text):
@@ -264,10 +327,10 @@ class Say(Effect):
 
         avatar_width = (avatar.width + cfg.avatar_gap) if avatar else 0.0
         wrap = max(120, int(cfg.max_width - 2 * cfg.padding - avatar_width))
-        self._text_layout = self._text.layout(wrap, cfg.text_style)
+        self._text_layout = self._text.layout(wrap, self._text_style)
         if self._name:
-            self._name_text = Text(self._name, cfg.name_style)
-            self._name_layout = self._name_text.layout(None, cfg.name_style)
+            self._name_text = Text(self._name, self._name_style)
+            self._name_layout = self._name_text.layout(None, self._name_style)
         else:
             self._name_text = None
             self._name_layout = None
@@ -332,34 +395,25 @@ class Say(Effect):
         total_h = 2 * cfg.padding + inner_h
 
         tail_points: list[Vec2] = []
+        character_above = False
         if self.character is not None:
             char_rect = scene.screen_rect_of(self.character)
             char_center = char_rect.center
-            above = char_center.y > screen_h * 0.45
+            # Character in the lower half of the screen: bubble above it.
+            character_above = char_center.y > screen_h * 0.45
             margin = cfg.screen_margin
             center_x = clamp(
                 char_center.x,
                 margin + total_w / 2,
                 max(margin + total_w / 2, screen_w - margin - total_w / 2),
             )
-            if above:
-                bottom = char_rect.top - cfg.bubble_gap - _TAIL_HEIGHT
+            if character_above:
+                bottom = char_rect.top - cfg.bubble_gap - cfg.tail_height
                 bubble = Rect(center_x - total_w / 2, bottom - total_h, total_w, total_h)
-                tail_x = clamp(char_center.x, bubble.left + cfg.border_radius + _TAIL_HALF_WIDTH, bubble.right - cfg.border_radius - _TAIL_HALF_WIDTH)
-                tail_points = [
-                    Vec2(tail_x - _TAIL_HALF_WIDTH, bubble.bottom - 2),
-                    Vec2(tail_x + _TAIL_HALF_WIDTH, bubble.bottom - 2),
-                    Vec2(tail_x, bubble.bottom + _TAIL_HEIGHT),
-                ]
             else:
-                top = char_rect.bottom + cfg.bubble_gap + _TAIL_HEIGHT
+                top = char_rect.bottom + cfg.bubble_gap + cfg.tail_height
                 bubble = Rect(center_x - total_w / 2, top, total_w, total_h)
-                tail_x = clamp(char_center.x, bubble.left + cfg.border_radius + _TAIL_HALF_WIDTH, bubble.right - cfg.border_radius - _TAIL_HALF_WIDTH)
-                tail_points = [
-                    Vec2(tail_x - _TAIL_HALF_WIDTH, bubble.top + 2),
-                    Vec2(tail_x + _TAIL_HALF_WIDTH, bubble.top + 2),
-                    Vec2(tail_x, bubble.top - _TAIL_HEIGHT),
-                ]
+            tail_points = self._tail_points(cfg, bubble, char_center, character_above)
         else:
             bubble = Rect(
                 (screen_w - total_w) / 2,
@@ -367,7 +421,50 @@ class Say(Effect):
                 total_w,
                 total_h,
             )
-        return bubble, tail_points, above if self.character is not None else False
+        return bubble, tail_points, character_above
+
+    @staticmethod
+    def _tail_points(
+        cfg: SayConfig, bubble: Rect, char_center: Vec2, above: bool
+    ) -> list[Vec2]:
+        """The slanted tail triangle: base on the bubble edge, apex outside.
+
+        Like the original engine the tail is a scalene triangle — the tip sits
+        near the bubble's centre line (shifted ``tail_offset`` towards the
+        speaker) while the base stretches away from the speaker, producing the
+        tilted comic-bubble look instead of a symmetric tick.
+        """
+        height, w1, w2 = cfg.tail_height, cfg.tail_width1, cfg.tail_width2
+        base_y = bubble.bottom if above else bubble.top
+        apex_y = base_y + height if above else base_y - height
+        if char_center.x <= bubble.center.x:
+            apex_x = bubble.center.x + cfg.tail_offset
+            base_left = apex_x + w1
+            base_right = apex_x + w2
+        else:
+            apex_x = bubble.center.x - cfg.tail_offset
+            base_left = apex_x - w2
+            base_right = apex_x - w1
+        # Keep the whole tail on the bubble's straight edge section.
+        inset = cfg.border_radius + 2.0
+        low = bubble.left + inset
+        high = max(low, bubble.right - inset)
+        leftmost = min(apex_x, base_left)
+        rightmost = max(apex_x, base_right)
+        if rightmost - leftmost > high - low:
+            dx = (low + high) / 2 - (leftmost + rightmost) / 2
+        elif leftmost < low:
+            dx = low - leftmost
+        elif rightmost > high:
+            dx = high - rightmost
+        else:
+            dx = 0.0
+        apex_x += dx
+        return [
+            Vec2(base_left + dx, base_y),
+            Vec2(base_right + dx, base_y),
+            Vec2(apex_x, apex_y),
+        ]
 
     # -- drawing --------------------------------------------------------
     def draw(self, canvas: Canvas, scene: MapScene) -> None:
@@ -382,48 +479,15 @@ class Say(Effect):
             return
 
         bubble, tail_points, _ = self._bubble_geometry(scene, canvas)
-        fill = cfg.background
         # Bubble body + tail + border live on a translucent layer that is
         # cached while the geometry is unchanged (the fade/typewriter only
         # changes the blit alpha, not the layer itself).
         key = (bubble, tuple(tail_points))
         if key != self._bubble_key or self._bubble_layer is None:
-            top = min(bubble.top, *(p.y for p in tail_points)) if tail_points else bubble.top
-            left = min(bubble.left, *(p.x for p in tail_points)) if tail_points else bubble.left
-            bottom = max(bubble.bottom, *(p.y for p in tail_points)) if tail_points else bubble.bottom
-            right = max(bubble.right, *(p.x for p in tail_points)) if tail_points else bubble.right
-            layer_size = (max(1, round(right - left) + 1), max(1, round(bottom - top) + 1))
-            layer = Surface(layer_size, SRCALPHA)
-            origin = Vec2(left, top)
-
-            def local(points: list[Vec2]) -> list[tuple[float, float]]:
-                return [(p.x - origin.x, p.y - origin.y) for p in points]
-
-            if tail_points:
-                pg_draw.polygon(layer, fill.rgba, local(tail_points))
-                if cfg.border_color is not None and cfg.border_width > 0:
-                    tip = tail_points[2]
-                    for base in (tail_points[0], tail_points[1]):
-                        pg_draw.line(
-                            layer,
-                            cfg.border_color.rgba,
-                            (base.x - origin.x, base.y - origin.y),
-                            (tip.x - origin.x, tip.y - origin.y),
-                            cfg.border_width,
-                        )
-            rect_local = PygameRect(
-                round(bubble.x - origin.x), round(bubble.y - origin.y),
-                round(bubble.width), round(bubble.height),
+            self._bubble_layer, self._bubble_origin = _build_bubble_layer(
+                bubble, tail_points, cfg
             )
-            pg_draw.rect(layer, fill.rgba, rect_local, border_radius=cfg.border_radius)
-            if cfg.border_color is not None and cfg.border_width > 0:
-                pg_draw.rect(
-                    layer, cfg.border_color.rgba, rect_local, cfg.border_width,
-                    border_radius=cfg.border_radius,
-                )
             self._bubble_key = key
-            self._bubble_layer = layer
-            self._bubble_origin = origin
         canvas.blit(self._bubble_layer, self._bubble_origin, alpha=alpha)
 
         # text column origin
@@ -443,14 +507,14 @@ class Say(Effect):
             self._name_text.draw(
                 canvas,
                 Vec2(column_x, column_y),
-                default_style=cfg.name_style,
+                default_style=self._name_style,
                 alpha=alpha,
             )
         self._text.draw(
             canvas,
             Vec2(column_x, column_y + name_h),
             wrap=max(120, int(cfg.max_width - 2 * cfg.padding - avatar_w)),
-            default_style=cfg.text_style,
+            default_style=self._text_style,
             reveal=self._reveal,
             alpha=alpha,
         )
@@ -777,20 +841,14 @@ def _wrap_cutscene(
 
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Generator[Effect, Any, Any]:
-        config = cfg or _active_cutscene_config()
-        yield Letterbox(True, config)
+        active = cfg or CutsceneConfig()
+        yield Letterbox(True, active)
         result = yield from compiled(*args, **kwargs)
-        yield Letterbox(False, config)
+        yield Letterbox(False, active)
         return result
 
     setattr(wrapper, _STORY_ATTR, wrapper)
     return wrapper
-
-
-def _active_cutscene_config() -> CutsceneConfig:
-    from nextrpg.config import config
-
-    return config().cutscene
 
 
 # ---------------------------------------------------------------------------

@@ -10,12 +10,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import pygame
 from pygame import Surface
 from pytmx import load_pygame
 from pytmx.pytmx import TiledImageLayer
 
 from nextrpg.color import Color
-from nextrpg.config import MenuConfig, TextConfig, config
+from nextrpg.config import MenuConfig, TextConfig
 from nextrpg.drawing import Canvas, Drawing, Text, blur_surface
 from nextrpg.engine import Scene, SceneFactory, World
 from nextrpg.geometry import Rect, Size, Vec2, clamp, ease_out
@@ -163,8 +164,8 @@ class Widget:
 _BUTTON_PADDING_X = 28.0
 _BUTTON_PADDING_Y = 16.0
 _BUTTON_RADIUS = 6
-_BUTTON_FILL = Color(255, 255, 255, 46)
-_BUTTON_FILL_SELECTED = Color(255, 255, 255, 112)
+_BUTTON_FILL = Color(255, 255, 255, 40)
+_BUTTON_FILL_SELECTED = Color(255, 255, 255, 72)
 _BUTTON_BORDER = Color(255, 255, 255, 130)
 _BUTTON_BORDER_SELECTED = Color(255, 255, 255, 235)
 
@@ -229,7 +230,7 @@ class Panel:
         self.spec = spec
         self.parent = parent
         self.is_root = is_root
-        self.style = style or config().text
+        self.style = style or TextConfig()
         self.region = region or loader.rect(spec.name)
         self.animate = (spec.enter_animation and not is_root) if animate is None else animate
         self.elapsed = 0.0
@@ -510,37 +511,53 @@ class PanelScene(Scene):
 class MenuOverlay(Scene):
     """In-game menu drawn over a blurred snapshot of the parent scene."""
 
-    def __init__(self, parent: Scene, config: MenuConfig) -> None:
+    def __init__(
+        self,
+        parent: Scene,
+        config: MenuConfig,
+        style: TextConfig | None = None,
+    ) -> None:
         self.parent_scene = parent
         self.menu_config = config
         self.loader = WidgetLoader(config.tmx)
         self.panel = Panel(
             self.loader,
             config.build(),
+            style=style,
             animate=True,
             is_root=True,
         )
         self.panel.animate = True
         self._backdrop: Surface | None = None
+        self._backdrop_size: tuple[int, int] | None = None
         self.panel.ANIMATION_DURATION = max(0.0, config.enter_duration)
 
     def enter(self, world: World) -> None:
         self.panel._bind_context(world, self.parent_scene)
 
     def draw_backdrop(self, canvas: Canvas, world: World) -> None:
-        if self._backdrop is None:
-            w, h = canvas.size.as_int
-            surface = Surface((max(1, w), max(1, h)))
-            parent_canvas = Canvas(surface)
+        pixel_size = canvas.surface.get_size()
+        if self._backdrop is None or self._backdrop_size != pixel_size:
+            w, h = max(1, pixel_size[0]), max(1, pixel_size[1])
+            surface = Surface((w, h))
+            if pygame.display.get_surface() is not None:
+                surface = surface.convert()
+            parent_canvas = Canvas(
+                surface, scale=canvas.scale, logical_size=canvas.size
+            )
             parent_canvas.fill(world.config.window.background)
             self.parent_scene.draw(parent_canvas, world)
             if self.menu_config.blur:
-                surface = blur_surface(surface, 10)
+                factor = max(1, round(10 * canvas.scale))
+                surface = blur_surface(surface, factor)
             # Bake the dim into the cached backdrop once instead of blending a
             # full-screen translucent rect on every frame.
-            Canvas(surface).rect(Rect(0, 0, w, h), self.menu_config.dim)
+            Canvas(surface, scale=canvas.scale, logical_size=canvas.size).rect(
+                Rect(0, 0, *canvas.size), self.menu_config.dim
+            )
             self._backdrop = surface
-        canvas.blit(self._backdrop, Vec2(0, 0))
+            self._backdrop_size = pixel_size
+        canvas.blit_pixels(self._backdrop, (0, 0))
 
     def update(self, dt: float, world: World) -> None:
         self.panel.update(dt, world)

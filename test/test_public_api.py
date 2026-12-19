@@ -45,4 +45,4 @@ def test_core_types_are_importable_from_package_root():
     assert callable(nextrpg.savable)
     config = nextrpg.Config()
     assert config.window.size == nextrpg.Size(1280, 720)
-    assert nextrpg.config().window.title
+    assert config.window.title == "nextrpg"

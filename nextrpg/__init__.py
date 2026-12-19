@@ -17,15 +17,7 @@ __version__ = "0.2.0"
 
 # -- geometry & color --------------------------------------------------------
 # -- audio -------------------------------------------------------------------
-from nextrpg.audio import (
-    Audio,
-    MusicSpec,
-    Sound,
-    SoundSpec,
-    current_audio,
-    play_music,
-    stop_music,
-)
+from nextrpg.audio import Audio, MusicSpec, Sound, SoundSpec
 
 # -- characters --------------------------------------------------------------
 from nextrpg.character import (
@@ -57,8 +49,6 @@ from nextrpg.config import (
     TextConfig,
     TransitionConfig,
     WindowConfig,
-    config,
-    using_config,
 )
 
 # -- drawing -----------------------------------------------------------------
@@ -95,9 +85,6 @@ from nextrpg.geometry import (
     place,
     point_in_polygon,
     polygon_intersects_rect,
-    screen_area,
-    screen_center,
-    screen_size,
 )
 
 # -- input -------------------------------------------------------------------
@@ -117,7 +104,6 @@ from nextrpg.items import BaseItemKey, Inventory, Item, ItemConfig
 
 # -- maps --------------------------------------------------------------------
 from nextrpg.map import (
-    MAP_FACTORIES,
     MapFactory,
     MapMove,
     MapScene,
@@ -225,9 +211,6 @@ __all__ = [
     "place",
     "point_in_polygon",
     "polygon_intersects_rect",
-    "screen_size",
-    "screen_area",
-    "screen_center",
     # config
     "Config",
     "WindowConfig",
@@ -244,8 +227,6 @@ __all__ = [
     "SaveConfig",
     "DebugConfig",
     "RpgConfig",
-    "config",
-    "using_config",
     # input
     "InputEvent",
     "KeyDown",
@@ -270,9 +251,6 @@ __all__ = [
     "MusicSpec",
     "SoundSpec",
     "Sound",
-    "current_audio",
-    "stop_music",
-    "play_music",
     # items
     "BaseItemKey",
     "Item",
@@ -330,7 +308,6 @@ __all__ = [
     "load_tilemap",
     "MapMove",
     "MapSpec",
-    "MAP_FACTORIES",
     "MapFactory",
     "map_scene",
     "MapScene",

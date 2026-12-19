@@ -10,10 +10,12 @@ from nextrpg import (
     Effect,
     KeyDown,
     Letterbox,
+    Rect,
     Say,
     StoryCompileError,
     StoryRunner,
     Text,
+    Vec2,
     Wait,
     cutscene,
     fade_out_character,
@@ -356,6 +358,48 @@ def test_say_accepts_text_and_drawings():
     effect2 = Say(None, drawing)
     effect2.start(scene)
     assert effect2._total_chars == 1
+
+
+def test_say_tail_is_a_slanted_triangle_pointing_towards_the_speaker():
+    cfg = Config().say
+    bubble = Rect(100, 100, 300, 120)
+    left = Say._tail_points(cfg, bubble, Vec2(150, 400), above=True)
+    right = Say._tail_points(cfg, bubble, Vec2(450, 400), above=True)
+
+    for points in (left, right):
+        # Base lies on the bubble's bottom edge, tip points down at the speaker.
+        assert points[0].y == bubble.bottom
+        assert points[1].y == bubble.bottom
+        assert points[2].y == bubble.bottom + cfg.tail_height
+        xs = [p.x for p in points]
+        # Scalene (tilted), not a symmetric isosceles tick: the tip sits w1
+        # from the near base corner and w2 from the far one.
+        assert max(xs) - min(xs) == pytest.approx(cfg.tail_width2)
+        assert len({round(x, 3) for x in xs}) == 3
+        apex_x = points[2].x
+        offsets = sorted(abs(apex_x - p.x) for p in points[:2])
+        assert offsets == pytest.approx([cfg.tail_width1, cfg.tail_width2])
+
+    # Speaker on the left: tail leans right of the bubble centre and the tip
+    # points back towards the speaker; speaker on the right mirrors it.
+    centre = bubble.center.x
+    assert left[2].x == pytest.approx(centre + cfg.tail_offset)
+    assert right[2].x == pytest.approx(centre - cfg.tail_offset)
+    left_xs = sorted(p.x for p in left)
+    right_xs = sorted((p.x for p in right), reverse=True)
+    for lx, rx in zip(left_xs, right_xs):
+        assert lx + rx == pytest.approx(2 * centre)
+
+    # A narrow bubble keeps the clamped tail within the bubble's footprint.
+    narrow = Rect(100, 100, 40, 120)
+    clamped = Say._tail_points(cfg, narrow, Vec2(10, 400), above=True)
+    assert all(narrow.left <= p.x <= narrow.right for p in clamped)
+
+    # A normal bubble keeps the tail inside its rounded edge section.
+    normal = Say._tail_points(cfg, bubble, Vec2(10, 400), above=True)
+    inset = cfg.border_radius + 2
+    assert min(p.x for p in normal) >= bubble.left + inset
+    assert max(p.x for p in normal) <= bubble.right - inset
 
 
 def test_wait_effect():

@@ -386,18 +386,3 @@ def polygon_intersects_rect(polygon: tuple[Vec2, ...], rect: Rect) -> bool:
             if _segments_intersect(a, b, corners[j], corners[(j + 1) % 4]):
                 return True
     return False
-
-
-def screen_size() -> Size:
-    """Size of the game window from the active config."""
-    from nextrpg.config import config
-
-    return config().window.size
-
-
-def screen_area() -> Rect:
-    return Rect(0, 0, *screen_size())
-
-
-def screen_center() -> Vec2:
-    return screen_area().center

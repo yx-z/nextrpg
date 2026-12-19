@@ -1,14 +1,13 @@
 """Background music and sound effects.
 
-Each :class:`~nextrpg.game.Game` owns an :class:`Audio` service. Module-level
-helpers such as :func:`stop_music` and :meth:`Sound.play` find the active
-service through a context variable, so they work from callbacks and story
-code without threading the world through every function.
+Each :class:`~nextrpg.engine.World` owns an :class:`Audio` service
+(``world.audio``). There is no global active audio: scenes call methods on
+``world.audio`` directly and :meth:`Sound.play` takes the audio service it
+should play through.
 """
 
 from __future__ import annotations
 
-from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from functools import lru_cache
 from os import fspath
@@ -48,14 +47,6 @@ class Audio:
                 pygame.mixer.music.set_volume(self.config.music_volume)
             except pygame.error:
                 self.available = False
-
-    # -- context --------------------------------------------------------
-    def activate(self) -> Token[Audio | None]:
-        return _current_audio.set(self)
-
-    @staticmethod
-    def deactivate(token: Token[Audio | None]) -> None:
-        _current_audio.reset(token)
 
     # -- music ----------------------------------------------------------
     def play_music(self, spec: MusicSpec | None) -> None:
@@ -110,30 +101,11 @@ def _load_sound(path: str) -> pygame.mixer.Sound | None:
 
 
 class Sound:
-    """A reusable sound effect. ``Sound(SoundSpec(path)).play()``."""
+    """A reusable sound effect: ``Sound(SoundSpec(path)).play(world.audio)``."""
 
     def __init__(self, spec: SoundSpec) -> None:
         self.spec = spec
 
-    def play(self) -> None:
-        if (audio := current_audio()) is not None:
+    def play(self, audio: Audio | None = None) -> None:
+        if audio is not None:
             audio.play_sound(self.spec)
-
-
-_current_audio: ContextVar[Audio | None] = ContextVar(
-    "nextrpg_audio", default=None
-)
-
-
-def current_audio() -> Audio | None:
-    return _current_audio.get()
-
-
-def stop_music() -> None:
-    if (audio := current_audio()) is not None:
-        audio.stop_music()
-
-
-def play_music(spec: MusicSpec | None) -> None:
-    if (audio := current_audio()) is not None:
-        audio.play_music(spec)

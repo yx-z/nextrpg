@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -108,19 +109,24 @@ class GameSave:
             npcs={str(k): v for k, v in (data.get("npcs") or {}).items()},
         )
 
-    def restore(self) -> tuple[MapScene, GameState]:
+    def restore(
+        self,
+        config: Any = None,
+        *,
+        maps: Mapping[str, Any] | None = None,
+    ) -> tuple[MapScene, GameState]:
         """Rebuild the saved map scene and return ``(scene, state)``.
 
-        Needs the map factory registered (import the module defining it) and
-        the active config in context (automatic inside a running game).
+        ``maps`` maps ``map_id`` to its :class:`~nextrpg.map.MapFactory`
+        (usually ``world.maps``); ``config`` is the :class:`~nextrpg.Config`
+        the rebuilt scene should use (usually ``world.config``).
         """
-        from nextrpg.map import MAP_FACTORIES
-
-        factory = MAP_FACTORIES.get(self.map_id)
+        factory = maps.get(self.map_id) if maps is not None else None
         if factory is None:
             raise KeyError(
-                f"Map {self.map_id!r} is not registered. Import the module "
-                "that defines it before loading a save."
+                f"Map {self.map_id!r} is not available. Pass its factory in "
+                "`maps=` (e.g. the factories given to Game(..., maps=...)); "
+                "importing the module that defines it is not enough."
             )
         spec = factory(self.player, self.state)
         spec = replace(
@@ -129,7 +135,7 @@ class GameSave:
                 self.player_position, self.player_direction
             ),
         )
-        scene = spec.build()
+        scene = spec.build(config)
         for npc in scene.npcs:
             snapshot = self.npcs.get(npc.unique_name)
             if snapshot is None:

@@ -1,7 +1,5 @@
 """Title scene: background image from Tiled plus a horizontal button row."""
 
-from typing import Any
-
 from example.component.save_slot import TMX_DIR, create_save_panel
 from example.scene.character import create_player
 from example.scene.exterior_scene import exterior_scene
@@ -25,11 +23,8 @@ from nextrpg import (
 
 
 def start_game(world: World) -> Scene:
-    # Both map modules must be imported for their @map_scene registrations.
-    from example.scene import interior_scene  # noqa: F401
-
     player = create_player()
-    return exterior_scene(player, world.state).build()
+    return exterior_scene(player, world.state).build(world.config)
 
 
 def click_start(button: Button, state: GameState) -> GoTo:
@@ -37,22 +32,20 @@ def click_start(button: Button, state: GameState) -> GoTo:
 
 
 def click_load(button: Button, state: GameState, slot: str) -> GoTo | None:
-    store = SaveStore(slot)
+    store = SaveStore(slot, button.world.config.save.directory)
     if store.load(GameSaveMeta) is None:
         return None
 
     def load_game(world: World) -> tuple[Scene, GameState]:
-        from example.scene import interior_scene  # noqa: F401
-
         save = store.load(GameSave)
         if save is None:
             raise FileNotFoundError(f"Save slot #{slot} is empty.")
-        return save.restore()
+        return save.restore(world.config, maps=world.maps)
 
     return GoTo(load_game)
 
 
-def title(*_: Any) -> PanelScene:
+def title(world: World) -> PanelScene:
     loader = WidgetLoader(TMX_DIR / "title.tmx")
     panel = Panel(
         loader,
@@ -67,6 +60,7 @@ def title(*_: Any) -> PanelScene:
                 ButtonSpec("exit", lambda button, state: QuitGame()),
             ),
         ),
+        style=world.config.text,
         is_root=True,
         animate=False,
     )

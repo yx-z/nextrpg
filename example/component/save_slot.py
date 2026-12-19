@@ -26,6 +26,7 @@ def create_save_panel(
     click_save_slot: ClickSaveSlot,
 ) -> Callable[[Button, GameState], AddChildWidget]:
     def on_click(button: Button, state: GameState) -> AddChildWidget:
+        directory = button.world.config.save.directory
         return AddChildWidget(
             PanelSpec(
                 name="panel",
@@ -33,7 +34,7 @@ def create_save_panel(
                 loop=False,
                 enter_animation=True,
                 widgets=tuple(
-                    create_save_slot(str(slot), click_save_slot)
+                    create_save_slot(str(slot), click_save_slot, directory)
                     for slot in range(SAVE_SLOTS)
                 ),
             )
@@ -42,8 +43,12 @@ def create_save_panel(
     return on_click
 
 
-def create_save_slot(slot: str, click_save_slot: ClickSaveSlot) -> ButtonSpec:
-    meta = SaveStore(slot).load(GameSaveMeta)
+def create_save_slot(
+    slot: str,
+    click_save_slot: ClickSaveSlot,
+    directory: Path | str | None = None,
+) -> ButtonSpec:
+    meta = SaveStore(slot, directory).load(GameSaveMeta)
     label = (
         f"Save #{slot}: {meta.save_time_str}"
         if meta is not None

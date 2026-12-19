@@ -18,12 +18,11 @@ from nextrpg import (
     ReplaceWidget,
     SaveStore,
     ScrollDirection,
-    stop_music,
 )
 
 
 def title_scene(button: Button, state: GameState) -> GoTo:
-    stop_music()
+    button.world.audio.stop_music()
     return GoTo(title)
 
 
@@ -35,8 +34,11 @@ def click_save_slot(
         scene, MapScene
     ), f"Expected the menu to be opened from a MapScene, got {scene!r}."
     save = GameSave.create(scene, state)
-    SaveStore(slot).save(save, label=scene.spec.map_id or "")
-    return ReplaceWidget(create_save_slot(slot, click_save_slot), from_button)
+    directory = from_button.world.config.save.directory
+    SaveStore(slot, directory).save(save, label=scene.spec.map_id or "")
+    return ReplaceWidget(
+        create_save_slot(slot, click_save_slot, directory), from_button
+    )
 
 
 def menu_widget() -> PanelSpec:

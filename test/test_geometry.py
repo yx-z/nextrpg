@@ -4,24 +4,18 @@ from nextrpg import (
     ORIGIN,
     ZERO_SIZE,
     Anchor,
-    Config,
     Direction,
     Padding,
     Rect,
     Size,
     Vec2,
-    WindowConfig,
     clamp,
     ease_out,
     lerp,
     place,
     point_in_polygon,
     polygon_intersects_rect,
-    screen_area,
-    screen_center,
-    screen_size,
 )
-from nextrpg.config import using_config
 
 
 def test_vec2_arithmetic():
@@ -140,14 +134,3 @@ def test_math_helpers():
     assert ease_out(0) == 0
     assert ease_out(1) == 1
     assert ease_out(0.5) > 0.5
-
-
-def test_screen_helpers_use_active_config():
-    full = Config(window=WindowConfig(size=Size(1280, 720)))
-    small = Config(window=WindowConfig(size=Size(640, 360)))
-    with using_config(full):
-        assert screen_size() == Size(1280, 720)
-        assert screen_area() == Rect(0, 0, 1280, 720)
-        assert screen_center() == Vec2(640, 360)
-    with using_config(small):
-        assert screen_size() == Size(640, 360)

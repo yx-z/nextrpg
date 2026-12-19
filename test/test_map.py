@@ -7,7 +7,6 @@ from pygame import Surface
 
 from nextrpg import (
     DISMISS_EVENT,
-    MAP_FACTORIES,
     BaseItemKey,
     Config,
     Direction,
@@ -33,7 +32,6 @@ from nextrpg import (
     load_tilemap,
     savable,
     story,
-    using_config,
 )
 
 
@@ -130,25 +128,16 @@ def maps(assets):
 
     holder["a"] = MapFactory("test_map_a", map_a_fn)
     holder["b"] = MapFactory("test_map_b", map_b_fn)
-    registered = []
-    for factory in holder.values():
-        assert factory.map_id not in MAP_FACTORIES
-        MAP_FACTORIES[factory.map_id] = factory
-        registered.append(factory.map_id)
     holder["assets"] = assets  # type: ignore[assignment]
-    try:
-        yield holder
-    finally:
-        for map_id in registered:
-            MAP_FACTORIES.pop(map_id, None)
+    yield holder
 
 
-def make_world() -> World:
+def make_world(maps=()) -> World:
     cfg = Config(
         window=WindowConfig(size=Size(640, 360), resizable=False),
         transition=TransitionConfig(fade_duration=0.0),
     )
-    return World(config=cfg, screen=Surface((640, 360)))
+    return World(config=cfg, screen=Surface((640, 360)), maps=maps)
 
 
 def finish_story(world: World, scene: MapScene, limit: int = 300) -> None:
@@ -280,8 +269,7 @@ def test_background_blit_is_correctly_clipped_when_camera_scrolls(assets, tmp_pa
     world = make_world()
     world.set_scene(scene)
     world.tick(1 / 60)
-    with using_config(world.config):
-        offset = scene.camera_offset
+    offset = scene.camera_offset
     # The map (768x480) is larger than the 640x360 screen on both axes, so the
     # camera offset is negative and the background layer is cropped on all
     # four sides. The camera centres on the player sprite's middle.
@@ -501,7 +489,7 @@ def test_map_move_switches_scene_and_reuses_cached_map(maps):
 
 
 def test_game_save_roundtrip_restores_map_player_and_npc_state(assets, maps, tmp_path):
-    world = make_world()
+    world = make_world(maps=(maps["a"], maps["b"]))
     player = assets["player"](Vec2(96, 116))
     scene = maps["a"](player, world.state).build()
     world.set_scene(scene)
@@ -528,7 +516,9 @@ def test_game_save_roundtrip_restores_map_player_and_npc_state(assets, maps, tmp
     store.save(save, label="test")
     loaded = store.load(GameSave)
     assert loaded is not None
-    restored_scene, restored_state = loaded.restore()
+    restored_scene, restored_state = loaded.restore(
+        world.config, maps=world.maps
+    )
     assert restored_scene.spec.map_id == "test_map_a"
     assert restored_scene.player.pos == scene.player.pos
     assert restored_scene.player.direction is Direction.UP

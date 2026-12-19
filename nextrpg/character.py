@@ -8,7 +8,7 @@ from enum import Enum, auto
 from math import ceil
 from typing import Any
 
-from nextrpg.config import CharacterConfig, config
+from nextrpg.config import CharacterConfig
 from nextrpg.drawing import Canvas, CharacterDrawing, Drawing
 from nextrpg.geometry import (
     ORIGIN,
@@ -190,7 +190,7 @@ class Character:
 
     @property
     def cfg(self) -> CharacterConfig:
-        return self.config or config().character
+        return self.config or CharacterConfig()
 
     @property
     def drawing_size(self) -> Size:

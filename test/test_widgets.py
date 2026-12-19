@@ -362,3 +362,49 @@ def test_menu_overlay_backdrop_and_close(assets):
     assert world.current_scene is overlay
     world.dispatch(KeyDown(pygame.K_ESCAPE))
     assert world.current_scene is parent_scene
+
+
+def test_menu_overlay_backdrop_renders_at_native_scale(assets):
+    seen_scales = []
+
+    class Parent(Scene):
+        def draw(self, canvas, world):
+            seen_scales.append(canvas.scale)
+
+    parent_scene = Parent()
+    cfg = Config(
+        window=WindowConfig(size=Size(640, 360), resizable=False),
+        transition=TransitionConfig(fade_duration=0.0),
+    )
+    world = World(
+        config=cfg,
+        screen=Surface((1280, 720)),
+        render_scale=2.0,
+    )
+    menu_config = MenuConfig(
+        build=lambda: PanelSpec(
+            name="row",
+            enter_animation=False,
+            widgets=(ButtonSpec("ok"),),
+        ),
+        tmx=assets["widget_tmx"],
+        blur=True,
+        enter_duration=0.0,
+    )
+    world.set_scene(parent_scene)
+    overlay = MenuOverlay(parent_scene, menu_config)
+    world.push_scene(overlay)
+    world.render()
+
+    # The snapshot is rendered directly on the native-resolution target: the
+    # parent scene draws through a scaled Canvas and no upscaling happens later.
+    assert seen_scales == [2.0]
+    assert overlay._backdrop is not None
+    assert overlay._backdrop.get_size() == (1280, 720)
+
+    # Back to a native window: the snapshot is rebuilt at the new pixel size.
+    world.screen = Surface((640, 360))
+    world.render_scale = 1.0
+    world.render()
+    assert seen_scales == [2.0, 1.0]
+    assert overlay._backdrop.get_size() == (640, 360)

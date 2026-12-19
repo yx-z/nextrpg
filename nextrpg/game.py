@@ -10,8 +10,11 @@ special cases.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
-from collections.abc import Callable
+import os
+import sys
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any
 
@@ -58,6 +61,96 @@ def _accepts_world(fn: Callable[..., Any]) -> bool:
     return False
 
 
+def _win_user32() -> Any:
+    """``ctypes.windll.user32`` on Windows, or None elsewhere/if unavailable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+    except ImportError:
+        return None
+    return getattr(ctypes.windll, "user32", None)
+
+
+def _enable_dpi_awareness() -> None:
+    """Become per-monitor DPI aware on Windows before opening a window.
+
+    Without this Windows bitmap-stretches the whole framebuffer on scaled
+    displays (e.g. 150%/300%), blurring all text no matter how cleanly it was
+    rendered. Must run before ``pygame.display.init()``.
+    """
+    if os.environ.get("SDL_VIDEODRIVER", "").lower() in ("dummy", "offscreen"):
+        return
+    user32 = _win_user32()
+    if user32 is None:
+        return
+    import ctypes
+
+    shcore = getattr(getattr(ctypes.windll, "shcore", None), "SetProcessDpiAwareness", None)
+    with contextlib.suppress(OSError, AttributeError):
+        if shcore is not None:
+            shcore(2)
+            return
+        user32.SetProcessDPIAware()
+
+
+def _system_dpi_scale() -> float:
+    """OS UI scaling factor (1.0 at 100%, 3.0 at 300%)."""
+    user32 = _win_user32()
+    if user32 is None:
+        return 1.0
+    with contextlib.suppress(AttributeError, OSError):
+        get_dpi = getattr(user32, "GetDpiForSystem", None)
+        if get_dpi is not None:
+            dpi = int(get_dpi())
+            if dpi > 0:
+                return max(1.0, dpi / 96.0)
+    return 1.0
+
+
+def _work_area() -> tuple[int, int] | None:
+    user32 = _win_user32()
+    if user32 is None:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    with contextlib.suppress(AttributeError, OSError):
+        rect = wintypes.RECT()
+        ok = user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if ok and width > 0 and height > 0:
+            return width, height
+    return None
+
+
+def _initial_window_size(logical: Size) -> tuple[int, int]:
+    """Pixel size for the initial window on the current display.
+
+    At 100% scaling this is the logical size. On high-DPI displays the window
+    is grown by the OS scale factor, clamped to the desktop work area, so the
+    game is comfortably sized while drawing at native pixels.
+    """
+    lw, lh = max(1, round(logical.width)), max(1, round(logical.height))
+    if pygame.display.get_driver() in ("dummy", "offscreen"):
+        return lw, lh
+    dpi_scale = _system_dpi_scale()
+    area = _work_area()
+    if area is None:
+        info = pygame.display.Info()
+        if info.current_w > 0 and info.current_h > 0:
+            area = (info.current_w, info.current_h)
+    if area is None:
+        return round(lw * dpi_scale), round(lh * dpi_scale)
+    width, height = area
+    scale = min(dpi_scale, (width * 0.96) / lw, (height * 0.94) / lh)
+    scale = max(scale, 0.25)
+    if abs(scale - 1.0) < 0.02:
+        scale = 1.0
+    return max(1, round(lw * scale)), max(1, round(lh * scale))
+
+
 class Game:
     """Owns a window and runs a :class:`World` at a fixed frame rate.
 
@@ -78,11 +171,13 @@ class Game:
         config: Config | None = None,
         state: GameState | None = None,
         fps: float | None = None,
+        maps: Iterable[Any] = (),
     ) -> None:
         self.entry_scene = entry_scene
         self.config = config or Config()
         self.state = state if state is not None else GameState()
         self.fps = float(fps if fps is not None else self.config.window.fps)
+        self.map_factories = tuple(maps)
         self._world: World | None = None
         self._window_surface: pygame.Surface | None = None
         self._screen: pygame.Surface | None = None
@@ -103,7 +198,9 @@ class Game:
 
     @property
     def screen(self) -> pygame.Surface:
-        """The logical-resolution surface the world renders to."""
+        """The surface the world renders to (window pixels, or the window
+        surface itself at native resolution). Logical layout size stays in
+        ``config.window.size``."""
         self._ensure_initialized()
         assert self._screen is not None
         return self._screen
@@ -135,7 +232,12 @@ class Game:
         return flags
 
     def _sync_presentation(self) -> None:
-        """Fit the logical frame into the current window surface."""
+        """Fit the logical frame into the current window surface.
+
+        The render target is allocated at the window's pixel resolution (so
+        text is rasterized at full native pixels); the logical 1280x720 design
+        space is mapped onto it through ``World.render_scale``.
+        """
         window_surface = self._window_surface
         if window_surface is None:
             return
@@ -147,27 +249,32 @@ class Game:
             self._offset = Vec2(0.0, 0.0)
             self._screen = window_surface
         else:
-            self._scale = min(ww / lw, wh / lh)
-            self._offset = Vec2(
-                (ww - lw * self._scale) / 2.0,
-                (wh - lh * self._scale) / 2.0,
-            )
-            if self._logical is None or self._logical.get_size() != (lw, lh):
-                self._logical = pygame.Surface((lw, lh)).convert()
+            scale = min(ww / lw, wh / lh)
+            rw = max(1, round(lw * scale))
+            rh = max(1, round(lh * scale))
+            self._scale = scale
+            self._offset = Vec2((ww - rw) / 2.0, (wh - rh) / 2.0)
+            if self._logical is None or self._logical.get_size() != (rw, rh):
+                self._logical = pygame.Surface((rw, rh)).convert()
             self._screen = self._logical
         if self._world is not None:
             self._world.screen = self._screen
+            self._world.render_scale = self._scale
 
     def _ensure_initialized(self) -> None:
         if self._initialized:
             return
+        _enable_dpi_awareness()
         # Initialize the subsystems we need individually so a missing audio
         # device (headless CI, browsers) does not stop the window from opening;
         # Audio handles the mixer failure on its own.
         pygame.display.init()
         pygame.font.init()
         window = self.config.window
-        requested = (0, 0) if window.fullscreen else window.size.as_int
+        # Remember the windowed size even when starting in fullscreen so
+        # leaving fullscreen restores a sensible window instead of (0, 0).
+        self._windowed_size = _initial_window_size(window.size)
+        requested = (0, 0) if window.fullscreen else self._windowed_size
         self._window_surface = pygame.display.set_mode(
             requested, self._window_flags()
         )
@@ -179,17 +286,26 @@ class Game:
             except (FileNotFoundError, pygame.error):
                 pass
         self._clock = pygame.time.Clock()
-        self._world = World(
+        world = World(
             config=self.config,
             state=self.state,
             screen=self._screen,
+            render_scale=self._scale,
             audio=Audio(self.config.audio),
             fps=self.fps,
+            maps=self.map_factories,
         )
-        # Build the entry scene inside the world's config/audio scope so panels
-        # and maps created by the factory see this game's config (styles etc.).
-        with self._world._scope():
-            scene = self._build_entry(self._world)
+        try:
+            scene = self._build_entry(world)
+        except Exception:
+            # Do not leave a half-initialized window behind when the entry
+            # factory fails; a later tick/world access should retry cleanly.
+            pygame.quit()
+            self._window_surface = None
+            self._screen = None
+            self._logical = None
+            raise
+        self._world = world
         self._world.set_scene(scene)
         self._initialized = True
 
@@ -302,26 +418,20 @@ class Game:
         return world.running
 
     def _present(self) -> None:
-        """Scale and letterbox the logical frame into the window."""
+        """Blit the already-native render target into the window."""
         window_surface = self._window_surface
         screen = self._screen
         if window_surface is None or screen is None or screen is window_surface:
             return
-        window_surface.fill(self.config.window.background.rgba)
-        if abs(self._scale - 1.0) < 1e-6:
-            window_surface.blit(
-                screen, (round(self._offset.x), round(self._offset.y))
-            )
-            return
-        lw, lh = screen.get_size()
-        scaled = pygame.transform.smoothscale(
-            screen,
-            (max(1, round(lw * self._scale)), max(1, round(lh * self._scale))),
+        if screen.get_size() != window_surface.get_size():
+            # Letterbox bars only need filling when the frame is smaller.
+            window_surface.fill(self.config.window.background.rgba)
+        window_surface.blit(
+            screen, (round(self._offset.x), round(self._offset.y))
         )
-        window_surface.blit(scaled, (round(self._offset.x), round(self._offset.y)))
 
     def _to_logical(self, pos: tuple[int, int]) -> Vec2:
-        if self._screen is self._window_surface or self._scale <= 0:
+        if self._screen is self._window_surface and self._scale == 1.0:
             return Vec2(pos[0], pos[1])
         return Vec2(
             (pos[0] - self._offset.x) / self._scale,

@@ -20,7 +20,7 @@ from pygame import SRCALPHA, Surface
 from pytmx import load_pygame
 from pytmx.pytmx import TiledMap, TiledObject
 
-from nextrpg.audio import MusicSpec, play_music, stop_music
+from nextrpg.audio import MusicSpec
 from nextrpg.character import (
     Character,
     EventSpec,
@@ -29,7 +29,7 @@ from nextrpg.character import (
     PathWalk,
     PlayerSpec,
 )
-from nextrpg.config import config
+from nextrpg.config import Config, MapConfig
 from nextrpg.drawing import Canvas, Drawing, StaticCharacterDrawing
 from nextrpg.engine import Scene, World
 from nextrpg.geometry import (
@@ -134,9 +134,7 @@ class _TileSprite:
             if drawing is None:
                 return
             surface = drawing.surface
-        canvas.surface.blit(
-            surface, (round(self.pos.x + offset.x), round(self.pos.y + offset.y))
-        )
+        canvas.blit(surface, self.pos + offset)
 
 
 @dataclass
@@ -148,7 +146,7 @@ class _BackgroundLayer:
 class TileMap:
     """Parsed TMX: baked tile layers, y-sortable tiles, objects, collisions."""
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, config: MapConfig | None = None) -> None:
         self.path = Path(path)
         tmx = load_pygame(str(self.path))
         self.tmx: TiledMap = tmx
@@ -156,7 +154,8 @@ class TileMap:
         self.tile_height = tmx.tileheight
         self.width = float(tmx.width * tmx.tilewidth)
         self.height = float(tmx.height * tmx.tileheight)
-        cfg = config().map
+        self.config = config or MapConfig()
+        cfg = self.config
 
         self._objects: dict[str, TiledObject] = {}
         self._groups: dict[str, list[TiledObject]] = {}
@@ -316,14 +315,16 @@ class TileMap:
 
 
 @lru_cache(maxsize=16)
-def _load_tilemap_cached(path: str, mtime: float) -> TileMap:
-    return TileMap(Path(path))
+def _load_tilemap_cached(path: str, mtime: float, config: MapConfig) -> TileMap:
+    return TileMap(Path(path), config)
 
 
-def load_tilemap(path: Path | str) -> TileMap:
+def load_tilemap(path: Path | str, config: MapConfig | None = None) -> TileMap:
     """Load (and cache) the parsed tile map for ``path``."""
     resolved = Path(path).resolve()
-    return _load_tilemap_cached(str(resolved), resolved.stat().st_mtime)
+    return _load_tilemap_cached(
+        str(resolved), resolved.stat().st_mtime, config or MapConfig()
+    )
 
 
 def clear_tilemap_cache() -> None:
@@ -365,16 +366,13 @@ class MapSpec:
     def npcs(self) -> tuple[NpcSpec, ...]:
         return self.npc if isinstance(self.npc, tuple) else (self.npc,) if self.npc else ()
 
-    def build(self) -> MapScene:
-        return MapScene(self)
-
-
-MAP_FACTORIES: dict[str, MapFactory] = {}
+    def build(self, config: Config | None = None) -> MapScene:
+        return MapScene(self, config=config)
 
 
 @dataclass(frozen=True)
 class MapFactory:
-    """Callable map factory registered under a stable id (used in saves)."""
+    """Callable map factory tagged with a stable id (used in saves)."""
 
     map_id: str
     fn: Callable[[PlayerSpec, Any], MapSpec]
@@ -391,17 +389,17 @@ class MapFactory:
 
 
 def map_scene(map_id: str) -> Callable[[Callable[[PlayerSpec, Any], MapSpec]], MapFactory]:
-    """Register a map factory: ``@map_scene("exterior")``."""
+    """Tag a map factory with a stable id: ``@map_scene("exterior")``.
+
+    The decorator returns the :class:`MapFactory` (it does not register it in
+    any global table). Pass the factories to ``Game(..., maps=(...))`` or
+    ``World(..., maps=(...))`` so save files can find them by ``map_id``.
+    """
     if not map_id:
         raise ValueError("Map id must be a non-empty string.")
 
     def decorate(fn: Callable[[PlayerSpec, Any], MapSpec]) -> MapFactory:
-        existing = MAP_FACTORIES.get(map_id)
-        if existing is not None and existing.fn is not fn:
-            raise ValueError(f"Map id {map_id!r} is already registered.")
-        factory = MapFactory(map_id, fn)
-        MAP_FACTORIES[map_id] = factory
-        return factory
+        return MapFactory(map_id, fn)
 
     return decorate
 
@@ -438,9 +436,13 @@ def _flatten_keys(*keys: Any) -> set[int]:
 class MapScene(Scene):
     """The playable map: characters, events, moves, camera and menu."""
 
-    def __init__(self, spec: MapSpec) -> None:
+    def __init__(self, spec: MapSpec, config: Config | None = None) -> None:
         self.spec = spec
-        self.map = load_tilemap(spec.tmx)
+        # ``enter(world)`` adopts the world's config; a directly built scene
+        # falls back to a default Config.
+        self.config = config or Config()
+        self._view_size: Size | None = None
+        self.map = load_tilemap(spec.tmx, self.config.map)
         self.player = self._init_player(spec.player)
         self.npcs: list[Character] = [self._init_npc(npc) for npc in spec.npcs]
         self.runner: StoryRunner | None = None
@@ -461,7 +463,7 @@ class MapScene(Scene):
             position,
             spec.character_drawing,
             direction=spec.direction,
-            config=config().character,
+            config=self.config.character,
         )
 
     def _init_npc(self, spec: NpcSpec) -> Character:
@@ -483,7 +485,7 @@ class MapScene(Scene):
                 spec,
                 path_points[0],
                 spec.character_drawing,
-                config=config().character,
+                config=self.config.character,
             )
             character.path = PathWalk(path_points)
             character.event = event_spec
@@ -494,7 +496,7 @@ class MapScene(Scene):
             points or (obj.width and obj.height)
         ):
             point = Vec2(points[0].x, points[0].y) if points else Vec2(obj.x, obj.y)
-            character = Character(spec, point, None, config=config().character)
+            character = Character(spec, point, None, config=self.config.character)
             if points:
                 character.trigger_polygon = tuple(Vec2(p.x, p.y) for p in points)
             else:
@@ -508,7 +510,7 @@ class MapScene(Scene):
             position = Vec2(obj.x + obj.width / 2, obj.y + obj.height)
             drawing = StaticCharacterDrawing(Drawing(image))
             character = Character(
-                spec, position, drawing, config=config().character
+                spec, position, drawing, config=self.config.character
             )
             character.event = event_spec
             return character
@@ -523,7 +525,7 @@ class MapScene(Scene):
             spec,
             Vec2(obj.x, obj.y),
             spec.character_drawing,
-            config=config().character,
+            config=self.config.character,
         )
         character.event = event_spec
         return character
@@ -541,10 +543,11 @@ class MapScene(Scene):
 
     # -- scene lifecycle ------------------------------------------------
     def enter(self, world: World) -> None:
-        if self.spec.music is not None:
-            play_music(self.spec.music)
-        else:
-            stop_music()
+        self.config = world.config
+        self._view_size = world.config.window.size
+        for character in (self.player, *self.npcs):
+            character.config = world.config.character
+        world.audio.play_music(self.spec.music)
         world.log(f"Entered map {self.spec.map_id or self.map.path.name}")
 
     def stop_player(self) -> None:
@@ -569,7 +572,9 @@ class MapScene(Scene):
                 return
             if is_key(event, keys.menu) and world.config.menu is not None:
                 self.stop_player()
-                world.push_scene(MenuOverlay(self, world.config.menu))
+                world.push_scene(
+                    MenuOverlay(self, world.config.menu, world.config.text)
+                )
                 return
             if event.key in self._movement_keys():
                 if event.key in self.pressed_keys:
@@ -579,11 +584,11 @@ class MapScene(Scene):
             self.pressed_keys.remove(event.key)
 
     def _movement_keys(self) -> set[int]:
-        keys = config().keys
+        keys = self.config.keys
         return _flatten_keys(keys.left, keys.right, keys.up, keys.down)
 
     def _held_direction(self) -> Direction | None:
-        keys = config().keys
+        keys = self.config.keys
         mapping = [
             (keys.left, Direction.LEFT),
             (keys.right, Direction.RIGHT),
@@ -740,7 +745,7 @@ class MapScene(Scene):
                 self.player.pos, self.player.direction
             )
             target_spec = move.to_map(player_spec, w.state)
-            target_map = load_tilemap(target_spec.tmx)
+            target_map = load_tilemap(target_spec.tmx, w.config.map)
             spawn = target_map.object_point(move.to_object)
             target_player = target_spec.player.with_position(
                 spawn, self.player.direction
@@ -750,7 +755,7 @@ class MapScene(Scene):
             if (cached := w.map_cache.get(key)) is not None and isinstance(cached, MapScene):
                 cached.reset_player(target_player)
                 return cached
-            return target_spec.build()
+            return target_spec.build(w.config)
 
         world.go(factory, keep_maps=True)
 
@@ -773,7 +778,7 @@ class MapScene(Scene):
     # -- camera & geometry ---------------------------------------------
     @property
     def camera_offset(self) -> Vec2:
-        screen = config().window.size
+        screen = self._view_size or self.config.window.size
         center = self.player.pos + Vec2(0, -self.player.drawing_size.height / 2)
 
         def axis(point: float, view: float, world_len: float) -> float:
@@ -809,9 +814,10 @@ class MapScene(Scene):
             self._check_collide_events(world)
 
     def draw(self, canvas: Canvas, world: World) -> None:
+        self._view_size = canvas.size
         offset = self.camera_offset
         time = world.time
-        screen_w, screen_h = canvas.surface.get_size()
+        screen_w, screen_h = canvas.size.width, canvas.size.height
         pos_x, pos_y = round(offset.x), round(offset.y)
         view_left = -offset.x - 2.0
         view_top = -offset.y - 2.0
@@ -830,10 +836,10 @@ class MapScene(Scene):
                     # ``area`` selects the visible source region; the blit
                     # destination is the screen position of that region's
                     # top-left corner.
-                    canvas.surface.blit(
+                    canvas.blit(
                         surface,
-                        (pos_x + x0, pos_y + y0),
-                        area=pygame.Rect(x0, y0, x1 - x0, y1 - y0),
+                        Vec2(pos_x + x0, pos_y + y0),
+                        area=Rect(x0, y0, x1 - x0, y1 - y0),
                     )
             for tile in layer.animated:
                 if (

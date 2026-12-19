@@ -1,17 +1,14 @@
 """Configuration for a nextrpg game.
 
-Everything is a plain frozen dataclass. There is no mutable global singleton:
-a :class:`Config` is owned by the running :class:`~nextrpg.game.Game` and is
-made available to deep helpers through a :class:`~contextvars.ContextVar`
-(``config()``). Use :func:`using_config` to run a block against another
-config — two games in the same process never interfere.
+Everything is a plain frozen dataclass. There is no mutable global singleton
+and no ambient context: a :class:`Config` is owned by the running
+:class:`~nextrpg.game.Game` (available as ``world.config``) and is passed
+explicitly wherever it is needed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Self
@@ -92,18 +89,18 @@ class SayConfig:
     bubble_gap: int = 14
     screen_margin: int = 16
     max_width: int = 700
+    # Slanted speech-bubble tail: a scalene triangle whose base (length
+    # ``tail_width2``) sits on the bubble edge and whose tip is inset by
+    # ``tail_width1`` from the base's leading edge, offset ``tail_offset``
+    # pixels from the bubble centre towards the speaker.
+    tail_height: float = 20.0
+    tail_width1: float = 10.0
+    tail_width2: float = 30.0
+    tail_offset: float = 5.0
     fade_duration: float = 0.15
     text_delay: float = 0.015
     text: TextConfig | None = None
     name_text: TextConfig | None = None
-
-    @property
-    def text_style(self) -> TextConfig:
-        return self.text or config().text.with_color(BLACK)
-
-    @property
-    def name_style(self) -> TextConfig:
-        return self.name_text or self.text_style.with_color(BLUE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,29 +190,15 @@ class Config:
     rpg: RpgConfig = field(default_factory=RpgConfig)
     menu: MenuConfig | None = None
 
+    @property
+    def say_text_style(self) -> TextConfig:
+        """Text style for dialogue bubbles (black unless overridden)."""
+        return self.say.text or self.text.with_color(BLACK)
 
-_current_config: ContextVar[Config | None] = ContextVar("nextrpg_config", default=None)
-_default_config: Config | None = None
-
-
-def config() -> Config:
-    """Return the active config for the current execution context."""
-    global _default_config
-    if (current := _current_config.get()) is not None:
-        return current
-    if _default_config is None:
-        _default_config = Config()
-    return _default_config
-
-
-@contextmanager
-def using_config(cfg: Config) -> Generator[Config, None, None]:
-    """Make ``cfg`` active for the duration of the ``with`` block."""
-    token = _current_config.set(cfg)
-    try:
-        yield cfg
-    finally:
-        _current_config.reset(token)
+    @property
+    def say_name_style(self) -> TextConfig:
+        """Text style for the speaker name plate (blue unless overridden)."""
+        return self.say.name_text or self.say_text_style.with_color(BLUE)
 
 
 # Referenced by MenuConfig without importing the widget module at runtime

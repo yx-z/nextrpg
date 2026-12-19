@@ -13,7 +13,6 @@ from nextrpg import (
     NpcSpec,
     PlayerSpec,
     Text,
-    config,
     fade_out_character,
     map_scene,
     story,
@@ -36,11 +35,11 @@ def exterior_scene(player: PlayerSpec, state: GameState) -> MapSpec:
 
 @story
 def pick_up_fruit(player, npc, scene, state) -> Literal[DISMISS_EVENT]:
-    alert_sound().play()
+    alert_sound().play(scene.world.audio)
     fade_out_character(npc)
 
-    cfg = config().say.text_style
-    icon = config().rpg.item.get_icon(ItemKey.FRUIT) or ""
+    cfg = scene.world.config.say_text_style
+    icon = scene.world.config.rpg.item.get_icon(ItemKey.FRUIT) or ""
     scene: Text("You picked up the fruit! ", cfg) + icon
 
     state.inventory.add(ItemKey.FRUIT)

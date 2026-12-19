@@ -19,7 +19,6 @@ from nextrpg import (
     blur_surface,
     decode,
     encode,
-    using_config,
 )
 from nextrpg.drawing import Canvas
 
@@ -121,19 +120,18 @@ def test_blur_surface_keeps_size(screen):
 
 def test_text_plain_layout_and_cjk():
     cfg = Config(text=TextConfig(font="Arial", size=20, line_spacing=4))
-    with using_config(cfg):
-        text = Text("hello world")
-        assert text.plain_text == "hello world"
-        layout = text.layout(40, cfg.text)
-        assert layout.size.width > 0
-        assert layout.size.height >= 2 * 20  # wrapped onto multiple lines
-        assert layout.total_chars == len("hello world")
+    text = Text("hello world")
+    assert text.plain_text == "hello world"
+    layout = text.layout(40, cfg.text)
+    assert layout.size.width > 0
+    assert layout.size.height >= 2 * 20  # wrapped onto multiple lines
+    assert layout.total_chars == len("hello world")
 
-        cjk = Text("中文测试")
-        cjk_layout = cjk.layout(None, cfg.text)
-        assert cjk_layout.total_chars == 4
-        assert cjk_layout.size.width > 0
-        assert cjk_layout.size.height > 0
+    cjk = Text("中文测试")
+    cjk_layout = cjk.layout(None, cfg.text)
+    assert cjk_layout.total_chars == 4
+    assert cjk_layout.size.width > 0
+    assert cjk_layout.size.height > 0
 
 
 def test_text_rich_runs_and_inline_drawing():
@@ -251,6 +249,48 @@ def test_canvas_blit_alpha_restores_source_and_supports_area():
     assert big.get_alpha() == 255
     assert 120 <= faded_target.get_at((3, 3))[3] <= 136
     assert faded_target.get_at((1, 1))[3] == 0
+
+
+def test_canvas_scale_maps_logical_coordinates_and_rasters_text_natively():
+    from nextrpg import clear_caches
+    from nextrpg.drawing import _render_text, _scaled_cache, clear_scaled_cache
+
+    clear_caches()
+    surface = Surface((64, 36))
+    canvas = Canvas(surface, scale=2.0, logical_size=Size(32, 18))
+    assert canvas.size == Size(32, 18)
+    assert canvas.area == Rect(0, 0, 32, 18)
+
+    canvas.fill(Color(0, 0, 0))
+    canvas.rect(Rect(4, 4, 8, 6), Color(255, 0, 0), radius=1)
+    # Logical (4,4)-(12,10) becomes physical (8,8)-(24,20).
+    assert surface.get_at((9, 9))[:3] == (255, 0, 0)
+    assert surface.get_at((22, 18))[:3] == (255, 0, 0)
+    assert surface.get_at((25, 9))[:3] == (0, 0, 0)
+
+    # Blitted images are scaled in logical coordinates and cached per scale.
+    image = Surface((4, 4))
+    image.fill((0, 255, 0))
+    canvas.blit(image, Vec2(16, 2))
+    assert surface.get_at((32, 4))[:3] == (0, 255, 0)
+    assert surface.get_at((39, 11))[:3] == (0, 255, 0)
+    assert surface.get_at((40, 12))[:3] == (0, 0, 0)
+    assert image in _scaled_cache
+
+    # Clipping rects are mapped into physical pixels too.
+    with canvas.clip(Rect(0, 0, 4, 4)):
+        assert surface.get_clip() == pygame.Rect(0, 0, 8, 8)
+    assert surface.get_clip() == pygame.Rect(0, 0, 64, 36)
+
+    # Glyphs are rasterized at style.size * scale instead of upsampled.
+    style = TextConfig(font="Arial", size=12, color=Color(255, 255, 255))
+    small = _render_text("Menu", style)
+    large = _render_text("Menu", style, 2.0)
+    assert abs(large.get_height() - 2 * small.get_height()) <= 2
+    assert abs(large.get_width() - 2 * small.get_width()) <= 3
+
+    clear_scaled_cache()
+    assert len(_scaled_cache) == 0
 
 
 def test_get_font_resolves_real_bold_face_like_sysfont():

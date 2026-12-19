@@ -30,12 +30,14 @@ Tiled .tmx      PlayerSpec   Save / load
   import time, into plain Python generators. No AST tricks at runtime.
 - **Build** — `MapSpec`, `PlayerSpec`, `NpcSpec`, `EventSpec` are frozen
   dataclasses. `MapSpec.build()` turns a spec into a mutable `MapScene` exactly
-  once, when the scene is entered.
-- **World** — `World` owns the scene stack, maps cache, logging and transitions.
-  `Game` drives pygame, converts SDL events into `InputEvent`s and ticks the world.
+  once, when the scene is entered. `@map_scene("id")` returns a tagged
+  `MapFactory` value; pass the factories to `Game(..., maps=(...))` so saves can
+  rebuild them.
+- **World** — `World` owns the scene stack, the `maps` table, audio, config and
+  logging. Transitions are ordinary overlay `Scene`s on the stack.
 - **Renderer** — immediate-mode `Canvas` plus `Drawing` / `Text` / `CharacterDrawing`.
-  Nothing mutates globals: configuration is read from a `ContextVar` that the
-  world activates while a scene runs.
+  No module-level globals: configuration is explicit, reached through
+  `world.config` (also stored on a scene as `scene.config`).
 
 ## Quick start
 
@@ -84,15 +86,17 @@ def entry() -> Scene:
     return home(PLAYER, GameState()).build()
 
 
-game = Game(entry)
+game = Game(entry, maps=(home,))
 game.start()
 ```
 
-`Game(entry)` accepts a `Scene`, a callable returning one (called with the
-`World` if it requires a positional argument, otherwise with no arguments), and
-the entry callable may return a `(Scene, GameState)` pair. For the web /
-[pygbag](https://pygame-web.github.io/) build, drive the same loop with
-`await game.start_web()` (see [Running on the web](#running-on-the-web)).
+`Game(entry, maps=...)` accepts a `Scene` or a callable returning one (called
+with the `World` if it requires a positional argument, otherwise with no
+arguments); the entry callable may return a `(Scene, GameState)` pair. The
+`maps` iterable holds the `@map_scene` factories that `GameSave.restore` uses to
+rebuild a saved map. For the web / [pygbag](https://pygame-web.github.io/) build,
+drive the same loop with `await game.start_web()` (see
+[Running on the web](#running-on-the-web)).
 
 ## Running on the web
 
@@ -168,9 +172,12 @@ in the destination map.
 
 ## Configuration
 
-`Config` is immutable and passed once to `Game`; inside any story, scene or draw
-call, `config()` returns the active config via a `ContextVar`. For tests or tools
-use `with using_config(cfg): ...`.
+`Config` is immutable and passed once to `Game`. There is no ambient or global
+config: the active config is `world.config`, and a scene entered into the world
+keeps a reference as `scene.config` (and can reach everything else through
+`scene.world`: `world.audio`, `world.maps`, `world.config.character`, ...).
+Tools and tests simply construct the `Config`/`World` they need and pass it
+explicitly.
 
 ```python
 CONFIG = Config(
@@ -183,13 +190,22 @@ CONFIG = Config(
 
 ### Window, scaling and fullscreen
 
-`WindowConfig.size` is the **logical** resolution the game is laid out and drawn
-at. Resizing the window (or toggling fullscreen) never changes that logical
-size: the finished frame is scaled to fit the window with its aspect ratio
-preserved, centred, and letterboxed with `WindowConfig.background`; mouse
-events are mapped back into logical pixels, so buttons and Tiled coordinates
-keep working. At the native size the frame is drawn straight onto the window
-(no extra copy).
+`WindowConfig.size` is the **logical** resolution the game is laid out in.
+Resizing the window (or toggling fullscreen) never changes that logical size:
+the logical frame is mapped onto the window with its aspect ratio preserved,
+centred and letterboxed with `WindowConfig.background`; mouse events are mapped
+back into logical pixels, so buttons and Tiled coordinates keep working.
+
+Text stays sharp at any window size and display scaling:
+
+- On Windows the process becomes per-monitor DPI aware before the window opens,
+  so the OS never bitmap-stretches the framebuffer. The initial window is grown
+  by the system DPI scale (clamped to the desktop work area).
+- When the window is larger than the logical size, rendering targets a native
+  resolution surface (`Canvas(scale=...)`) instead of upscaling a small frame:
+  shapes, positions and **font pixel sizes** are scaled before rasterization, so
+  glyphs are drawn at full native pixels and only blitted 1:1 to the window.
+  At exactly the logical size the world renders straight onto the window.
 
 Press **F1** to toggle fullscreen (`KeyConfig.fullscreen_toggle`) and **F2** to
 toggle the FPS readout in the window title (`KeyConfig.fps_toggle`);
@@ -211,13 +227,14 @@ save = GameSave.create(scene, state)      # needs scene.spec.map_id
 SaveStore("0").save(save)
 
 meta = SaveStore("0").load(GameSaveMeta)
-scene, state = SaveStore("0").load(GameSave).restore()
+scene, state = SaveStore("0").load(GameSave).restore(config, maps=world.maps)
 ```
 
-`GameSave.restore()` rebuilds the map through the `@map_scene("id")` factory and
-then restores the player position, NPC snapshots, inventory and savable story
-state. Use `@savable` on a story class (with `to_save`/`from_save`) to persist
-event progress such as how many times you've talked to an NPC.
+`GameSave.restore(config, maps=...)` rebuilds the map through the matching
+factory in `maps` (the `world.maps` built from `Game(..., maps=...)`) and then
+restores the player position, NPC snapshots, inventory and savable story state.
+Use `@savable` on a story class (with `to_save`/`from_save`) to persist event
+progress such as how many times you've talked to an NPC.
 
 ## Debug overlay
 
@@ -293,9 +310,10 @@ The renderer is built to stay cheap per frame:
   copying surfaces.
 - Rendered text glyphs, layouts and shape layers are LRU-cached, so typewriter
   effects and HUD/debug text do not re-rasterize unchanged strings.
-- Windows at the logical `WindowConfig.size` render straight onto the window
-  surface; only resized/fullscreen windows pay for one `smoothscale` composite
-  per frame.
+- At the logical `WindowConfig.size` the world renders straight onto the window
+  surface (zero copy). Resized/fullscreen windows render to a native-resolution
+  target and blit it 1:1 at the letterbox offset — no `smoothscale` composite;
+  scaled sprite surfaces are cached per scale factor.
 
 `nextrpg.clear_caches()` (called by `Game.close()`) drops all of these caches
 after `pygame.quit()` so a new `Game` can be created in the same process.

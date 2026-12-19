@@ -234,6 +234,9 @@ class GameSaveMeta:
         return self.saved_at.replace("T", " ")[:19]
 
 
+DEFAULT_SAVE_DIRECTORY = Path.home() / ".nextrpg"
+
+
 class SaveStore:
     """One save slot backed by a directory of JSON files."""
 
@@ -246,9 +249,7 @@ class SaveStore:
     ) -> None:
         self.slot = slot
         if directory is None:
-            from nextrpg.config import config
-
-            directory = config().save.directory
+            directory = DEFAULT_SAVE_DIRECTORY
         self.directory = Path(directory)
 
     @property

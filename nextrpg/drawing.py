@@ -10,6 +10,7 @@ frame the way a rebuild-everything immutable engine would.
 from __future__ import annotations
 
 import os
+import weakref
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -69,6 +70,41 @@ def clear_caches() -> None:
     _render_text.cache_clear()
     _shape_layer.cache_clear()
     _layout.cache_clear()
+    clear_scaled_cache()
+
+
+# Surfaces pre-scaled for a high-DPI render target. Keys are weak so scaled
+# copies disappear together with the source surface; each source keeps at most
+# a handful of scales (window resize) and drops older ones.
+_scaled_cache: weakref.WeakKeyDictionary[Surface, dict[int, Surface]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def clear_scaled_cache() -> None:
+    """Drop pre-scaled surface copies (see :func:`clear_caches`)."""
+    _scaled_cache.clear()
+
+
+def _scaled_surface(surface: Surface, scale: float) -> Surface:
+    if scale == 1.0:
+        return surface
+    key = round(scale * 10_000)
+    per_source = _scaled_cache.get(surface)
+    if per_source is not None:
+        cached = per_source.get(key)
+        if cached is not None:
+            return cached
+    else:
+        per_source = {}
+        _scaled_cache[surface] = per_source
+    width = max(1, round(surface.get_width() * scale))
+    height = max(1, round(surface.get_height() * scale))
+    scaled = pygame.transform.smoothscale(surface, (width, height))
+    if len(per_source) >= 4:
+        per_source.clear()
+    per_source[key] = scaled
+    return scaled
 
 
 @savable("nextrpg.drawing")
@@ -203,19 +239,81 @@ def _shape_layer(
 
 
 class Canvas:
-    """A thin drawing facade over a pygame surface."""
+    """A thin drawing facade over a pygame surface.
 
-    def __init__(self, surface: Surface) -> None:
+    The surface may be larger than the logical game area: ``scale`` maps
+    logical pixels (the 1280x720 design space every scene draws in) to surface
+    pixels, and ``size`` reports the logical size. At ``scale == 1`` the
+    methods are direct blits; above 1 (high-DPI windows) images are blitted
+    from cached pre-scaled copies and text glyphs are rasterized at the larger
+    font size, so UI text stays crisp instead of being upsampled.
+    """
+
+    def __init__(
+        self,
+        surface: Surface,
+        *,
+        scale: float = 1.0,
+        logical_size: Size | None = None,
+    ) -> None:
         self.surface = surface
+        self.scale = float(scale)
+        if logical_size is None:
+            if self.scale != 1.0:
+                logical_size = Size(
+                    surface.get_width() / self.scale,
+                    surface.get_height() / self.scale,
+                )
+            else:
+                logical_size = Size(
+                    surface.get_width(), surface.get_height()
+                )
+        self._logical_size = logical_size
 
     @property
     def size(self) -> Size:
-        return Size(self.surface.get_width(), self.surface.get_height())
+        return self._logical_size
 
     @property
     def area(self) -> Rect:
         """The full canvas rectangle, useful for full-screen fills/overlays."""
         return Rect(0, 0, *self.size)
+
+    def _blit_px(
+        self,
+        surface: Surface,
+        pos: tuple[int, int],
+        *,
+        alpha: float,
+        area: pygame.Rect | None,
+    ) -> None:
+        if alpha >= 0.999:
+            if area is None:
+                self.surface.blit(surface, pos)
+            else:
+                self.surface.blit(surface, pos, area=area)
+        elif alpha > 0.001:
+            # Temporarily set per-surface alpha instead of copying the whole
+            # surface every frame; the previous value is restored afterwards.
+            previous = surface.get_alpha()
+            surface.set_alpha(round(alpha * 255))
+            try:
+                if area is None:
+                    self.surface.blit(surface, pos)
+                else:
+                    self.surface.blit(surface, pos, area=area)
+            finally:
+                surface.set_alpha(previous)
+
+    def blit_pixels(
+        self,
+        surface: Surface,
+        pos: tuple[int, int],
+        *,
+        alpha: float = 1.0,
+    ) -> None:
+        """Blit a surface that is already sized for the physical canvas."""
+        self._blit_px(surface, pos, alpha=alpha, area=None)
 
     def blit(
         self,
@@ -226,25 +324,22 @@ class Canvas:
         area: Rect | None = None,
     ) -> None:
         surface = image.surface if isinstance(image, Drawing) else image
-        pos = (round(position.x), round(position.y))
-        area_arg = pygame.Rect(area.as_int) if area is not None else None
-        if alpha >= 0.999:
-            if area_arg is None:
-                self.surface.blit(surface, pos)
-            else:
-                self.surface.blit(surface, pos, area=area_arg)
-        elif alpha > 0.001:
-            # Temporarily set per-surface alpha instead of copying the whole
-            # surface every frame; the previous value is restored afterwards.
-            previous = surface.get_alpha()
-            surface.set_alpha(round(alpha * 255))
-            try:
-                if area_arg is None:
-                    self.surface.blit(surface, pos)
-                else:
-                    self.surface.blit(surface, pos, area=area_arg)
-            finally:
-                surface.set_alpha(previous)
+        scale = self.scale
+        if scale == 1.0:
+            pos = (round(position.x), round(position.y))
+            area_arg = pygame.Rect(area.as_int) if area is not None else None
+            self._blit_px(surface, pos, alpha=alpha, area=area_arg)
+            return
+        pixel_surface = _scaled_surface(surface, scale)
+        pos = (round(position.x * scale), round(position.y * scale))
+        area_arg = None
+        if area is not None:
+            x0 = round(area.x * scale)
+            y0 = round(area.y * scale)
+            x1 = round((area.x + area.width) * scale)
+            y1 = round((area.y + area.height) * scale)
+            area_arg = pygame.Rect(x0, y0, max(0, x1 - x0), max(0, y1 - y0))
+        self._blit_px(pixel_surface, pos, alpha=alpha, area=area_arg)
 
     def fill(self, color: Color | None = None) -> None:
         self.surface.fill(color.rgba if color else (0, 0, 0, 255))
@@ -261,6 +356,17 @@ class Canvas:
     ) -> None:
         if rect.width <= 0 or rect.height <= 0:
             return
+        if self.scale != 1.0:
+            scale = self.scale
+            rect = Rect(
+                rect.x * scale,
+                rect.y * scale,
+                rect.width * scale,
+                rect.height * scale,
+            )
+            radius = round(radius * scale)
+            border_width = round(border_width * scale)
+            width = round(width * scale)
         if color.a == 255 and (border_color is None or border_color.a == 255):
             self._rect_raw(self.surface, rect, color, radius, border_color, border_width, width)
             return
@@ -298,6 +404,9 @@ class Canvas:
     def polygon(self, points: Sequence[Vec2], color: Color) -> None:
         if len(points) < 3:
             return
+        if self.scale != 1.0:
+            scale = self.scale
+            points = [Vec2(p.x * scale, p.y * scale) for p in points]
         if color.a == 255:
             pygame.draw.polygon(self.surface, color.rgba, [(p.x, p.y) for p in points])
             return
@@ -311,6 +420,11 @@ class Canvas:
         self.surface.blit(layer, (round(min_x), round(min_y)))
 
     def line(self, start: Vec2, end: Vec2, color: Color, width: int = 1) -> None:
+        if self.scale != 1.0:
+            scale = self.scale
+            start = Vec2(start.x * scale, start.y * scale)
+            end = Vec2(end.x * scale, end.y * scale)
+            width = max(1, round(width * scale))
         if color.a == 255:
             pygame.draw.line(self.surface, color.rgba, start.as_int, end.as_int, width)
             return
@@ -329,6 +443,11 @@ class Canvas:
         self.surface.blit(layer, (round(min_x), round(min_y)))
 
     def circle(self, center: Vec2, radius: float, color: Color, width: int = 0) -> None:
+        if self.scale != 1.0:
+            scale = self.scale
+            center = Vec2(center.x * scale, center.y * scale)
+            radius *= scale
+            width = round(width * scale)
         if color.a == 255:
             pygame.draw.circle(self.surface, color.rgba, center.as_int, round(radius), width)
             return
@@ -341,6 +460,14 @@ class Canvas:
     def clip(self, rect: Rect | None) -> Generator[None, None, None]:
         old = self.surface.get_clip()
         if rect is not None:
+            if self.scale != 1.0:
+                scale = self.scale
+                rect = Rect(
+                    rect.x * scale,
+                    rect.y * scale,
+                    rect.width * scale,
+                    rect.height * scale,
+                )
             self.surface.set_clip(pygame.Rect(rect.as_int))
         try:
             yield
@@ -380,8 +507,11 @@ def get_font(family: str, size: int, bold: bool = False, italic: bool = False) -
 
 
 @lru_cache(maxsize=4096)
-def _render_text(text: str, style: TextConfig) -> Surface:
-    font = get_font(style.font, style.size, style.bold, style.italic)
+def _render_text(
+    text: str, style: TextConfig, scale: float = 1.0
+) -> Surface:
+    pixel_size = max(1, round(style.size * scale))
+    font = get_font(style.font, pixel_size, style.bold, style.italic)
     surface = font.render(text, True, style.color.rgb)
     if style.color.a < 255:
         surface.set_alpha(style.color.a)
@@ -491,9 +621,9 @@ class Text:
         default_style: TextConfig | None = None,
     ) -> TextLayout:
         if default_style is None:
-            from nextrpg.config import config
+            from nextrpg.config import TextConfig
 
-            default_style = config().text
+            default_style = TextConfig()
         return _layout(self, wrap, default_style)
 
     def size(
@@ -528,21 +658,42 @@ class Text:
     ) -> None:
         layout = self.layout(wrap, default_style)
         remaining = layout.total_chars if reveal is None else max(0.0, reveal)
+        scale = canvas.scale
         for glyph in layout.glyphs:
-            pos = Vec2(position.x + glyph.x, position.y + glyph.y)
+            if scale == 1.0:
+                px = round(position.x + glyph.x)
+                py = round(position.y + glyph.y)
+            else:
+                px = round((position.x + glyph.x) * scale)
+                py = round((position.y + glyph.y) * scale)
             if glyph.text is not None and glyph.style is not None:
                 if reveal is None:
-                    canvas.blit(glyph.surface, pos, alpha=alpha)
+                    surface = (
+                        glyph.surface
+                        if scale == 1.0
+                        else _render_text(glyph.text, glyph.style, scale)
+                    )
+                    canvas._blit_px(surface, (px, py), alpha=alpha, area=None)
                     continue
                 if remaining <= 0:
                     break
                 if remaining >= len(glyph.text):
-                    canvas.blit(glyph.surface, pos, alpha=alpha)
+                    surface = (
+                        glyph.surface
+                        if scale == 1.0
+                        else _render_text(glyph.text, glyph.style, scale)
+                    )
+                    canvas._blit_px(surface, (px, py), alpha=alpha, area=None)
                     remaining -= len(glyph.text)
                 else:
                     prefix = glyph.text[: int(remaining)]
                     if prefix:
-                        canvas.blit(_render_text(prefix, glyph.style), pos, alpha=alpha)
+                        surface = (
+                            _render_text(prefix, glyph.style)
+                            if scale == 1.0
+                            else _render_text(prefix, glyph.style, scale)
+                        )
+                        canvas._blit_px(surface, (px, py), alpha=alpha, area=None)
                     remaining = 0
                     break
             else:
@@ -550,7 +701,12 @@ class Text:
                     if remaining <= 0:
                         break
                     remaining -= 1
-                canvas.blit(glyph.surface, pos, alpha=alpha)
+                surface = (
+                    glyph.surface
+                    if scale == 1.0
+                    else _scaled_surface(glyph.surface, scale)
+                )
+                canvas._blit_px(surface, (px, py), alpha=alpha, area=None)
 
 
 @lru_cache(maxsize=1024)
@@ -724,9 +880,9 @@ class RpgMakerCharacterDrawing(CharacterDrawing):
     def frame_duration(self) -> float:
         if self._frame_duration is not None:
             return self._frame_duration
-        from nextrpg.config import config
+        from nextrpg.config import CharacterConfig
 
-        return config().character.frame_duration
+        return CharacterConfig().frame_duration
 
     def frames(self, direction: Direction) -> tuple[Drawing, ...]:
         if direction not in self._frames:
