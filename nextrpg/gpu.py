@@ -3,13 +3,14 @@
 Everything the engine draws goes through a texture-backed :class:`Surface`
 (render-to-texture via a framebuffer object) and a handful of GLSL shaders:
 textured quads, signed-distance rounded rectangles/circles, flat triangles and
-a separable Gaussian blur. No SDL/pygame code is involved.
+a separable Gaussian blur. It runs on pyglet/OpenGL directly; no SDL layer.
 """
 
 from __future__ import annotations
 
 import ctypes
 import math
+from collections.abc import Sequence
 from math import ceil
 from typing import Any, NamedTuple
 
@@ -42,6 +43,7 @@ from pyglet.gl import (
     GL_TEXTURE_WRAP_T,
     GL_TRIANGLES,
     GL_UNSIGNED_BYTE,
+    GLsizeiptr,
     GLuint,
     glActiveTexture,
     glBindBuffer,
@@ -532,7 +534,7 @@ def _upload_vertices(res: _Resources, vao: Any, vbo: Any, values: list[float]) -
     glBindBuffer(GL_ARRAY_BUFFER, vbo)
     glBufferData(
         GL_ARRAY_BUFFER,
-        ctypes.sizeof(data),
+        GLsizeiptr(ctypes.sizeof(data)),
         ctypes.cast(data, ctypes.c_void_p),
         GL_STREAM_DRAW,
     )
@@ -681,7 +683,7 @@ def _draw_shape(
     data = (ctypes.c_float * len(verts))(*verts)
     glBufferData(
         GL_ARRAY_BUFFER,
-        ctypes.sizeof(data),
+        GLsizeiptr(ctypes.sizeof(data)),
         ctypes.cast(data, ctypes.c_void_p),
         GL_STREAM_DRAW,
     )
@@ -731,7 +733,7 @@ def draw_circle(
 
 def draw_triangles(
     target: Surface,
-    triangles: list[tuple[float, ...]],
+    triangles: Sequence[Sequence[float]],
 ) -> None:
     """Draw triangles given as 18 floats: ``x, y, r, g, b, a`` per vertex."""
     if not triangles:
@@ -838,7 +840,7 @@ def _blur_pass(
     data = (ctypes.c_float * len(quad))(*quad)
     glBufferData(
         GL_ARRAY_BUFFER,
-        ctypes.sizeof(data),
+        GLsizeiptr(ctypes.sizeof(data)),
         ctypes.cast(data, ctypes.c_void_p),
         GL_STREAM_DRAW,
     )

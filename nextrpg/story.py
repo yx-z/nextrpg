@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, auto
 from functools import wraps
 from types import GeneratorType, MethodType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from nextrpg import gpu
 from nextrpg.color import BLACK, BLUE, Color
@@ -794,7 +794,7 @@ def _compile_function(
     func_node.decorator_list = []
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
-            child._story_parent = parent
+            cast(Any, child)._story_parent = parent
     local_names = _assigned_names(func_node)
     lowered = _LowerStory(namespace, local_names).visit(tree)
     ast.fix_missing_locations(lowered)

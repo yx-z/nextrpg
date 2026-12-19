@@ -364,3 +364,9 @@ class Character:
     def stop(self) -> None:
         self.moving = False
         self.walk_time = 0.0
+
+
+class Player(Character):
+    """The controllable character; its spec is always a :class:`PlayerSpec`."""
+
+    spec: PlayerSpec

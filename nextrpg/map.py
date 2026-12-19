@@ -9,11 +9,11 @@ and the player's pressed keys.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from nextrpg import gpu
 from nextrpg.audio import MusicSpec
@@ -23,6 +23,7 @@ from nextrpg.character import (
     NpcEventStartMode,
     NpcSpec,
     PathWalk,
+    Player,
     PlayerSpec,
 )
 from nextrpg.config import Config, MapConfig
@@ -158,12 +159,17 @@ class TileMap:
         self._objects: dict[str, TiledObject] = {}
         self._groups: dict[str, list[TiledObject]] = {}
         for group in tmx.objectgroups:
+            group_name = getattr(group, "name", None)
+            if not isinstance(group_name, str):
+                continue
             items = list(group)
-            self._groups[group.name] = items
+            self._groups[group_name] = items
             for obj in items:
-                if getattr(obj, "name", ""):
-                    self._objects[obj.name] = obj
+                obj_name = getattr(obj, "name", "")
+                if isinstance(obj_name, str) and obj_name:
+                    self._objects[obj_name] = obj
 
+        images = cast(Sequence[Any], tmx.images)
         graphics: dict[int, _TileGraphic] = {}
 
         def graphic_for(gid: int) -> _TileGraphic:
@@ -171,11 +177,11 @@ class TileMap:
                 props = tmx.tile_properties.get(gid, {})
                 frames = props.get("frames") or []
                 if frames:
-                    drawings = tuple(Drawing(tmx.images[f.gid]) for f in frames)
+                    drawings = tuple(Drawing(images[f.gid]) for f in frames)
                     durations = tuple(_ms_to_seconds(f.duration) for f in frames)
                     graphics[gid] = _TileGraphic(frames=drawings, durations=durations)
                 else:
-                    graphics[gid] = _TileGraphic(static=Drawing(tmx.images[gid]))
+                    graphics[gid] = _TileGraphic(static=Drawing(images[gid]))
             return graphics[gid]
 
         self.background_layers: list[_BackgroundLayer] = []
@@ -183,8 +189,9 @@ class TileMap:
         self.above_tiles: list[_TileSprite] = []
         collisions: list[Rect | tuple[Vec2, ...]] = []
 
-        for index in tmx.visible_tile_layers:
-            layer = tmx.layers[index]
+        layers = cast(Sequence[Any], tmx.layers)
+        for index in cast(Iterable[int], tmx.visible_tile_layers):
+            layer = layers[index]
             if not hasattr(layer, "data"):
                 continue
             cls_or_name = getattr(layer, "class", None) or ""
@@ -233,7 +240,7 @@ class TileMap:
         collision_key = cfg.collision_layer
         for group in tmx.objectgroups:
             group_cls = getattr(group, "class", None) or ""
-            if group_cls == collision_key or collision_key in group.name:
+            if group_cls == collision_key or collision_key in (group.name or ""):
                 for obj in group:
                     shape = self._object_shape(obj)
                     if shape is not None:
@@ -265,7 +272,7 @@ class TileMap:
             if isinstance(name_or_object, str)
             else name_or_object
         )
-        if getattr(obj, "image", None) is not None or getattr(obj, "gid", 0):
+        if getattr(obj, "image", None) is not None or getattr(obj, "gid", None):
             return Vec2(obj.x + (obj.width or 0) / 2, obj.y + (obj.height or 0))
         if getattr(obj, "points", None):
             first = obj.points[0]
@@ -292,7 +299,7 @@ class TileMap:
         if points:
             return tuple(Vec2(p.x, p.y) for p in points)
         if obj.width and obj.height and not (
-            getattr(obj, "image", None) is not None or getattr(obj, "gid", 0)
+            getattr(obj, "image", None) is not None or getattr(obj, "gid", None)
         ):
             return Rect(obj.x, obj.y, obj.width, obj.height)
         return None
@@ -441,7 +448,7 @@ class MapScene(Scene):
         self.config = config or Config()
         self._view_size: Size | None = None
         self.map = load_tilemap(spec.tmx, self.config.map)
-        self.player = self._init_player(spec.player)
+        self.player: Player = self._init_player(spec.player)
         self.npcs: list[Character] = [self._init_npc(npc) for npc in spec.npcs]
         self.runner: StoryRunner | None = None
         self.active_npc: Character | None = None
@@ -452,11 +459,11 @@ class MapScene(Scene):
         self._letterbox: Any = None
 
     # -- construction ---------------------------------------------------
-    def _init_player(self, spec: PlayerSpec) -> Character:
+    def _init_player(self, spec: PlayerSpec) -> Player:
         position = spec.coordinate_override
         if position is None:
             position = self.map.object_point(spec.unique_name)
-        return Character(
+        return Player(
             spec,
             position,
             spec.character_drawing,
@@ -653,8 +660,12 @@ class MapScene(Scene):
             player_rect = self.player.collision_rect or self.player.sprite_rect
             return npc.trigger_rect.intersects(player_rect)
         npc_rect = npc.collision_rect
-        player_rect = self.player.collision_rect
-        return npc_rect is not None and player_rect is not None and npc_rect.intersects(player_rect)
+        collision_rect = self.player.collision_rect
+        return (
+            npc_rect is not None
+            and collision_rect is not None
+            and npc_rect.intersects(collision_rect)
+        )
 
     def _check_collide_events(self, world: World) -> None:
         current: set[str] = set()

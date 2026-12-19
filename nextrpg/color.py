@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Self
+from typing import Final, Self
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +43,11 @@ class Color:
     def rgba(self) -> tuple[int, int, int, int]:
         return (self.r, self.g, self.b, self.a)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[int]:
         yield from self.rgba
 
     @classmethod
-    def from_hex(cls, value: str, alpha: int = 255) -> Self:
+    def from_hex(cls, value: str, alpha: int) -> Self:
         text = value.lstrip("#")
         if len(text) == 6:
             return cls(int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16), alpha)
@@ -60,9 +61,9 @@ class Color:
         raise ValueError(f"Expected #rrggbb or #rrggbbaa, got {value!r}.")
 
 
-BLACK = Color(0, 0, 0)
-WHITE = Color(255, 255, 255)
-RED = Color(255, 0, 0)
-GREEN = Color(0, 255, 0)
-BLUE = Color(0, 0, 255)
-TRANSPARENT = Color(0, 0, 0, 0)
+BLACK: Final = Color(0, 0, 0)
+WHITE: Final = Color(255, 255, 255)
+RED: Final = Color(255, 0, 0)
+GREEN: Final = Color(0, 255, 0)
+BLUE: Final = Color(0, 0, 255)
+TRANSPARENT: Final = Color(0, 0, 0, 0)

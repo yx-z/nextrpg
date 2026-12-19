@@ -20,7 +20,7 @@ def create_character_drawing(file: str) -> RpgMakerCharacterDrawing:
     )
 
 
-def create_player(coordinate_override: Coordinate | None = None) -> PlayerSpec:
+def create_player(coordinate_override: Coordinate | None) -> PlayerSpec:
     avatar_drawing = Drawing(IMG_DIR / "faces" / "PixelFantasy-Reid1.png")
     # The face sheet is 4 columns x 2 rows of 144x144 portraits; use the first.
     avatar = avatar_drawing.crop(Rect(0, 0, 144, 144))

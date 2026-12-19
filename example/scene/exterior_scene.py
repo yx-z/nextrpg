@@ -1,3 +1,5 @@
+# mypy: ignore-errors
+# pyright: reportRedeclaration=false, reportInvalidTypeForm=false, reportGeneralTypeIssues=false, reportUndefinedVariable=false
 """The exterior map: an item pickup and the entrance to the interior."""
 
 from typing import Literal

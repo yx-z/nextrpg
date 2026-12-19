@@ -72,7 +72,7 @@ class Inventory:
         return self.counts.get(key, 0)
 
     def __contains__(self, key: object) -> bool:
-        return self.counts.get(key, 0) > 0  # type: ignore[arg-type]
+        return isinstance(key, BaseItemKey) and self.counts.get(key, 0) > 0
 
     def __iter__(self) -> Iterator[BaseItemKey]:
         return iter(self.counts)

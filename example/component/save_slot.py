@@ -2,7 +2,6 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from nextrpg import (
     AddChildWidget,
@@ -14,18 +13,19 @@ from nextrpg import (
     SaveStore,
     ScrollDirection,
     Size,
+    WidgetResult,
 )
 
 TMX_DIR = Path(__file__).resolve().parent / "tmx"
 SAVE_SLOTS = 10
 
-type ClickSaveSlot = Callable[[Button, GameState, str], Any]
+type ClickSaveSlot = Callable[[Button, GameState, str], WidgetResult]
 
 
 def save_slot_button(
     slot: str,
     click_save_slot: ClickSaveSlot,
-    directory: Path | str | None = None,
+    directory: Path | str | None,
 ) -> ButtonSpec:
     meta = SaveStore(slot, directory).load(GameSaveMeta)
     label = (
@@ -42,21 +42,23 @@ def save_slot_button(
 
 def save_panel(
     click_save_slot: ClickSaveSlot,
-    directory: Path | str | None = None,
+    directory: Path | str | None,
 ) -> PanelSpec:
     """The vertical list of save slots shown when Save/Load is pressed."""
     return PanelSpec(
         "panel",
         direction=ScrollDirection.VERTICAL,
         loop=False,
-        widgets=[
+        widgets=tuple(
             save_slot_button(str(slot), click_save_slot, directory)
             for slot in range(SAVE_SLOTS)
-        ],
+        ),
     )
 
 
-def open_save_panel(click_save_slot: ClickSaveSlot):
+def open_save_panel(
+    click_save_slot: ClickSaveSlot,
+) -> Callable[[Button, GameState], AddChildWidget]:
     """Click handler that opens the save-slot list as a child panel."""
 
     def on_click(button: Button, state: GameState) -> AddChildWidget:

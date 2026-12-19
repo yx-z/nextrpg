@@ -11,13 +11,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from pyglet.window import key as _key
 
 from nextrpg.color import BLACK, BLUE, WHITE, Color
 from nextrpg.geometry import Size
 from nextrpg.items import ItemConfig
+
+if TYPE_CHECKING:
+    from nextrpg.widgets import PanelSpec
 
 type KeyCode = int
 type KeyCodes = KeyCode | tuple[KeyCode, ...]
@@ -131,7 +134,7 @@ class MapConfig:
 
 @dataclass(frozen=True, slots=True)
 class MenuConfig:
-    build: Callable[[], PanelSpecLike]
+    build: Callable[[], PanelSpec]
     tmx: Path | str
     dim: Color = Color(0, 0, 0, 120)
     blur: bool = True
@@ -201,6 +204,3 @@ class Config:
         return self.say.name_text or self.say_text_style.with_color(BLUE)
 
 
-# Referenced by MenuConfig without importing the widget module at runtime
-# (widgets import config, so a static import here would be circular).
-type PanelSpecLike = object

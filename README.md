@@ -1,6 +1,6 @@
 # nextrpg
 
-![Python ≥3.12](https://img.shields.io/badge/python-%E2%89%A53.12-blue.svg)
+![Python ≥3.14](https://img.shields.io/badge/python-%E2%89%A53.14-blue.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 [![codecov](https://codecov.io/gh/yx-z/nextrpg/graph/badge.svg)](https://app.codecov.io/gh/yx-z/nextrpg)
 
@@ -12,7 +12,7 @@ the mutable game world.
 pip install nextrpg
 ```
 
-> Requires Python 3.12+. Runtime dependencies are only `pyglet` (OpenGL
+> Requires Python 3.14+. Runtime dependencies are only `pyglet` (OpenGL
 > rendering and audio), `pillow` (image/font rasterization) and `pytmx` (Tiled
 > maps). Desktop-only — there is no browser build.
 

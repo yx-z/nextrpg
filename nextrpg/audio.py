@@ -37,7 +37,7 @@ class SoundSpec:
 class Audio:
     """Owns the pyglet media players for one game instance."""
 
-    def __init__(self, config: AudioConfig | None = None) -> None:
+    def __init__(self, config: AudioConfig | None) -> None:
         self.config = config or AudioConfig()
         self.available = False
         self._current_music: str | None = None
@@ -138,6 +138,6 @@ class Sound:
     def __init__(self, spec: SoundSpec) -> None:
         self.spec = spec
 
-    def play(self, audio: Audio | None = None) -> None:
+    def play(self, audio: Audio | None) -> None:
         if audio is not None:
             audio.play_sound(self.spec)

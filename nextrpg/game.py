@@ -353,7 +353,7 @@ class Game:
             win.set_fullscreen(True)
         if window.icon is not None:
             with contextlib.suppress(Exception):
-                win.set_icon(pyglet.image.load(os.fspath(window.icon)))
+                win.set_icon(pyglet.image.load(os.fspath(window.icon)).get_image_data())
         self._window_size = self._window_size if self._headless else (win.width, win.height)
         self._window_surface = None
         self._logical = None

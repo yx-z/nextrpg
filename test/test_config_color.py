@@ -27,10 +27,10 @@ def test_color_basics_and_validation():
 
 
 def test_color_hex_and_mix():
-    assert Color.from_hex("#ff8000") == Color(255, 128, 0)
+    assert Color.from_hex("#ff8000", 255) == Color(255, 128, 0)
     assert Color.from_hex("00ff00", alpha=10) == Color(0, 255, 0, 10)
     with pytest.raises(ValueError):
-        Color.from_hex("nope")
+        Color.from_hex("nope", 255)
     assert BLACK.mix(WHITE, 0.5) == Color(128, 128, 128)
     assert BLACK.mix(WHITE, 0) == BLACK
     assert BLACK.mix(WHITE, 1) == WHITE

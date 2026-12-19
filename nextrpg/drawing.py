@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -78,6 +78,17 @@ def clear_scaled_cache() -> None:
 @savable("nextrpg.drawing")
 class Drawing:
     """An image that can be cropped, scaled, flipped and blitted."""
+
+    _surface: Surface
+    source: str | None
+    crop_rect: tuple[float, float, float, float] | None
+    logical_size: Size
+    _source_logical_size: Size | None
+    _src_rect: tuple[int, int, int, int]
+    _alpha: float | None
+    _flip_h: bool
+    _flip_v: bool
+    _resampled: bool
 
     def __init__(
         self,
@@ -364,15 +375,17 @@ class Canvas:
         alpha: float,
         area: Rect | tuple[int, int, int, int] | None,
     ) -> None:
+        src: tuple[float, float, float, float]
         if area is None:
-            src = (0, 0, surface.width, surface.height)
+            src = (0.0, 0.0, float(surface.width), float(surface.height))
             w, h = surface.width, surface.height
         elif isinstance(area, Rect):
-            src = (round(area.x), round(area.y), round(area.width), round(area.height))
+            src = (area.x, area.y, area.width, area.height)
             w, h = round(area.width), round(area.height)
         else:
-            src = tuple(int(v) for v in area)
-            w, h = src[2], src[3]
+            left, top, width, height = area
+            src = (float(left), float(top), float(width), float(height))
+            w, h = width, height
         effective = alpha * (surface._alpha / 255.0)
         if effective <= 0 or w <= 0 or h <= 0:
             return
@@ -572,7 +585,7 @@ class Canvas:
         self._apply_clip()
 
     @contextmanager
-    def clip(self, rect: Rect | None) -> Generator[None, None, None]:
+    def clip(self, rect: Rect | None) -> Generator[None]:
         previous = self._clip
         if rect is not None:
             self._clip = (rect.x, rect.y, rect.width, rect.height)
@@ -683,7 +696,7 @@ def _pil_font(
             return ImageFont.truetype(family, size)
         except OSError:
             pass
-    return ImageFont.load_default(size)
+    return cast(ImageFont.FreeTypeFont, ImageFont.load_default(size))
 
 
 @lru_cache(maxsize=4096)
@@ -764,11 +777,14 @@ class _Run:
 class Text:
     """Immutable rich text: styled string runs and inline drawings."""
 
+    runs: tuple[_Run, ...]
+
     def __init__(
         self,
         content: str | Drawing | Text,
         style: TextConfig | None = None,
     ) -> None:
+        runs: tuple[_Run, ...]
         if isinstance(content, Text):
             runs = content.runs
             if style is not None:

@@ -1,3 +1,5 @@
+# mypy: ignore-errors
+# pyright: reportRedeclaration=false, reportInvalidTypeForm=false, reportGeneralTypeIssues=false, reportUndefinedVariable=false
 """Messages, NPCs and a save-persisted story for the interior map."""
 
 from dataclasses import dataclass
@@ -60,9 +62,9 @@ def enter_room(player, npc, scene, state) -> Literal[DISMISS_EVENT]:
     alert_sound().play(scene.world.audio)
 
     # Messages on screen.
-    scene: "You've entered this room!"
+    scene: "You've entered this room!"  # type: ignore
     # Testing Chinese characters.
-    scene: "中文测试!"
+    scene: "中文测试!"  # type: ignore
 
     # Don't trigger the event again.
     return DISMISS_EVENT
@@ -85,7 +87,7 @@ class StatefulGreet:
             + Text("nextrpg event", cfg.with_color(Color(128, 0, 255)))
         )
 
-        npc: "Nice to meet you! What's your name?"
+        npc: "Nice to meet you! What's your name?"  # type: ignore
         # Supply options via brackets (here: place the avatar on the right).
         player[AvatarPosition.RIGHT]: f"Hello {npc.name}! I am {player.name}."  # noqa: B032 - DSL annotation
         npc: f"Hi! We've met {self.count} time(s)!"

@@ -25,9 +25,18 @@ from datetime import datetime
 from enum import Enum
 from math import isfinite
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, Self, runtime_checkable
+from typing import (
+    Any,
+    ClassVar,
+    Final,
+    Protocol,
+    Self,
+    TypeGuard,
+    cast,
+    runtime_checkable,
+)
 
-FORMAT_VERSION = 1
+FORMAT_VERSION: Final = 1
 
 type JsonValue = (
     None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
@@ -57,45 +66,49 @@ class Savable(Protocol):
     def from_save(cls, data: Any) -> Self: ...
 
 
-_SAVE_REGISTRY: dict[str, type] = {}
+_SAVE_REGISTRY: dict[str, type[Savable]] = {}
 _ENUM_REGISTRY: dict[str, type[Enum]] = {}
 _ENUM_IDS: dict[type[Enum], str] = {}
 
 
-def savable(save_id: str, version: int = 1) -> Callable[[type], type]:
+def savable[T](save_id: str, version: int = 1) -> Callable[[T], T]:
     """Register a class as savable under a stable ``save_id``.
 
-    If ``to_save`` / ``from_save`` are not defined on the class, dataclass
-    field serialization is generated automatically.
+    The decorated class is returned unchanged (typed as ``T`` so callers keep
+    the concrete class type). ``SAVE_ID`` and ``SAVE_VERSION`` are attached at
+    runtime; if ``to_save`` / ``from_save`` are not defined on the class,
+    dataclass field serialization is generated automatically.
     """
     if not save_id or save_id.startswith("$"):
         raise ValueError(f"Invalid save id {save_id!r}.")
 
-    def decorate(cls: type) -> type:
-        if (existing := _SAVE_REGISTRY.get(save_id)) is not None and existing is not cls:
+    def decorate(cls: T) -> T:
+        cls_type = cast(type, cls)
+        existing = _SAVE_REGISTRY.get(save_id)
+        if existing is not None and existing is not cls_type:
             raise SaveError(
                 f"Save id {save_id!r} is already registered to {existing!r}."
             )
-        cls.SAVE_ID = save_id
-        cls.SAVE_VERSION = version
-        if "to_save" not in cls.__dict__:
-            if not is_dataclass(cls):
+        target = cast(Any, cls_type)
+        target.SAVE_ID = save_id
+        target.SAVE_VERSION = version
+        if "to_save" not in cls_type.__dict__:
+            if not is_dataclass(cls_type):
                 raise TypeError(
-                    f"{cls.__name__} must be a dataclass or define to_save()."
+                    f"{cls_type.__name__} must be a dataclass or define to_save()."
                 )
 
             def to_save(self: Any) -> dict[str, Any]:
                 return {f.name: getattr(self, f.name) for f in fields(self)}
 
-            cls.to_save = to_save
-        if "from_save" not in cls.__dict__:
+            target.to_save = to_save
+        if "from_save" not in cls_type.__dict__:
 
-            @classmethod
-            def from_save(cls_: type, data: dict[str, Any]) -> Self:
+            def from_save(cls_: type, data: dict[str, Any]) -> Any:
                 return cls_(**data)
 
-            cls.from_save = from_save
-        _SAVE_REGISTRY[save_id] = cls
+            target.from_save = classmethod(from_save)
+        _SAVE_REGISTRY[save_id] = cast(type[Savable], cls_type)
         return cls
 
     return decorate
@@ -128,7 +141,7 @@ def _default_enum_id(enum_cls: type[Enum]) -> str:
     return f"{enum_cls.__module__}.{enum_cls.__qualname__}"
 
 
-def _is_savable(value: Any) -> bool:
+def _is_savable(value: object) -> TypeGuard[Savable]:
     return (
         hasattr(type(value), "SAVE_ID")
         and hasattr(type(value), "SAVE_VERSION")
@@ -192,16 +205,17 @@ def decode(value: JsonValue) -> Any:
                 ) from exc
         if "$type" in value and set(value) == {"$type", "data"}:
             save_id = str(value["$type"])
-            cls = _SAVE_REGISTRY.get(save_id)
-            if cls is None:
+            registered = _SAVE_REGISTRY.get(save_id)
+            if registered is None:
                 raise UnknownSaveTypeError(
                     f"Save type {save_id!r} is not registered. Import the module "
                     "that defines it before loading."
                 )
             payload = decode(value["data"])
-            return cls.from_save(payload)
+            return registered.from_save(payload)
         if "$map" in value and len(value) == 1:
-            return {decode(k): decode(v) for k, v in value["$map"]}
+            pairs = cast(list[tuple[JsonValue, JsonValue]], value["$map"])
+            return {decode(k): decode(v) for k, v in pairs}
         if "$bytes" in value and len(value) == 1:
             return base64.b64decode(str(value["$bytes"]).encode("ascii"))
         if "$path" in value and len(value) == 1:
@@ -267,19 +281,19 @@ class SaveStore:
     def exists(self) -> bool:
         return self.save_path.exists() or self.meta_path.exists()
 
-    def save(self, savable: Savable, *, label: str = "") -> GameSaveMeta:
-        if not _is_savable(savable):
-            raise SaveError(f"{type(savable).__name__} is not savable.")
+    def save(self, value: object, *, label: str = "") -> GameSaveMeta:
+        if not _is_savable(value):
+            raise SaveError(f"{type(value).__name__} is not savable.")
         envelope = {
             "format": self.FORMAT_VERSION,
-            "id": savable.SAVE_ID,
-            "version": savable.SAVE_VERSION,
-            "data": encode(savable.to_save()),
+            "id": value.SAVE_ID,
+            "version": value.SAVE_VERSION,
+            "data": encode(value.to_save()),
         }
         meta = GameSaveMeta(
             slot=self.slot,
             saved_at=datetime.now().isoformat(timespec="seconds"),
-            save_id=savable.SAVE_ID,
+            save_id=value.SAVE_ID,
             label=label,
         )
         self._write_json(self.save_path, envelope)
@@ -295,9 +309,14 @@ class SaveStore:
             return None
         return decoded if isinstance(decoded, GameSaveMeta) else None
 
-    def load[M: Savable](self, cls: type[M]) -> M | None:
+    def load[M](self, cls: type[M]) -> M | None:
         if issubclass(cls, GameSaveMeta):
-            return self.meta()  # type: ignore[return-value]
+            return cast(M | None, self.meta())
+        save_id = cast(str | None, getattr(cls, "SAVE_ID", None))
+        target_version = cast(int, getattr(cls, "SAVE_VERSION", 1))
+        from_save = getattr(cls, "from_save", None)
+        if save_id is None or not callable(from_save):
+            raise SaveError(f"{cls.__name__} is not savable.")
         if not self.save_path.exists():
             return None
         try:
@@ -306,14 +325,13 @@ class SaveStore:
             raise SaveError(f"Save slot {self.slot!r} is corrupted: {exc}") from exc
         if not isinstance(envelope, dict) or "id" not in envelope:
             raise SaveError(f"Save slot {self.slot!r} has an unrecognized format.")
-        save_id = envelope["id"]
-        if save_id != cls.SAVE_ID:
+        stored_id = envelope["id"]
+        if stored_id != save_id:
             raise SaveError(
-                f"Slot {self.slot!r} holds {save_id!r}, not {cls.SAVE_ID!r}."
+                f"Slot {self.slot!r} holds {stored_id!r}, not {save_id!r}."
             )
         data: Any = decode(envelope.get("data"))
         saved_version = int(envelope.get("version", 1))
-        target_version = cls.SAVE_VERSION
         if saved_version != target_version:
             migrate = getattr(cls, "migrate", None)
             if migrate is None:
@@ -323,7 +341,7 @@ class SaveStore:
                     "defines no migrate() method."
                 )
             data = migrate(data, saved_version)
-        return cls.from_save(data)
+        return cast(M, from_save(data))
 
     def delete(self) -> None:
         for path in (self.save_path, self.meta_path):

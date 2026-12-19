@@ -1,41 +1,50 @@
 """Tiled (TMX) loading through pytmx with Pillow as the image backend.
 
 pytmx only needs an ``image_loader`` that turns a tileset / image-layer image
-into tile images; the default helper is pygame-specific. Here the images are
-plain Pillow images (or cropped tiles of them) which :class:`~nextrpg.drawing.Drawing`
-accepts directly.
+into tile images. Here the images are plain Pillow images (or cropped tiles of
+them) which :class:`~nextrpg.drawing.Drawing` accepts directly.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from collections.abc import Callable
 from functools import lru_cache
+from typing import Final
 
 from PIL import Image, ImageOps
 
-# pytmx's package __init__ eagerly imports its pygame helper and logs an error
-# when pygame is not installed. nextrpg does not use pygame, so hush that
-# optional-extra check while importing the core Tiled types.
+# pytmx imports its optional default backend in its package __init__ and logs an
+# error when that backend is not installed. nextrpg always passes its own
+# Pillow-backed loader, so silence that optional-extra check while importing the
+# core Tiled types.
 _pytmx_logger = logging.getLogger("pytmx")
-_previous_level = _pytmx_logger.level
-_pytmx_logger.setLevel(logging.CRITICAL)
-try:
-    from pytmx.pytmx import TiledImageLayer, TiledMap, TiledObject
-finally:
-    _pytmx_logger.setLevel(_previous_level)
+_previous_level: Final = _pytmx_logger.level
+with contextlib.suppress(Exception):
+    _pytmx_logger.setLevel(logging.CRITICAL)
+from pytmx.pytmx import TiledImageLayer, TiledMap, TiledObject
+
+_pytmx_logger.setLevel(_previous_level)
 
 __all__ = ["TiledImageLayer", "TiledMap", "TiledObject", "load_tmx"]
 
+type ImageRect = tuple[int, int, int, int]
+type TileLoader = Callable[[ImageRect | None, object], Image.Image]
 
-def _pil_image_loader(path: str, colorkey: str | None = None, **kwargs: object):
+
+def _pil_image_loader(
+    path: str, colorkey: str | None, **kwargs: object
+) -> TileLoader:
     """Return pytmx's ``load(rect=None, flags=None)`` callable for ``path``."""
+    del colorkey, kwargs
 
-    def load(rect: tuple[int, int, int, int] | None = None, flags: object = None) -> Image.Image:
+    def load(rect: ImageRect | None = None, flags: object = None) -> Image.Image:
         with Image.open(path) as opened:
             image = opened.convert("RGBA")
         if rect is not None:
             x, y, width, height = rect
-            image = image.crop((int(x), int(y), int(x) + int(width), int(y) + int(height)))
+            image = image.crop((x, y, x + width, y + height))
         if flags:
             if getattr(flags, "flipped_diagonally", False):
                 image = image.transpose(Image.Transpose.TRANSPOSE)

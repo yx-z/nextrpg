@@ -21,7 +21,7 @@ from nextrpg import (
 
 
 def start_game(world: World) -> Scene:
-    player = create_player()
+    player = create_player(None)
     return exterior_scene(player, world.state).build(world.config)
 
 

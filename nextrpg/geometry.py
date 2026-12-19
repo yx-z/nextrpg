@@ -21,7 +21,7 @@ class Vec2(NamedTuple):
     x: float = 0.0
     y: float = 0.0
 
-    def __add__(self, other: Vec2 | Size) -> Vec2:
+    def __add__(self, other: Vec2 | Size) -> Vec2:  # type: ignore[override]
         if isinstance(other, Size):
             return Vec2(self.x + other.width, self.y + other.height)
         return Vec2(self.x + other.x, self.y + other.y)
@@ -31,10 +31,10 @@ class Vec2(NamedTuple):
             return Vec2(self.x - other.width, self.y - other.height)
         return Vec2(self.x - other.x, self.y - other.y)
 
-    def __mul__(self, factor: Number) -> Vec2:
+    def __mul__(self, factor: Number) -> Vec2:  # type: ignore[override]
         return Vec2(self.x * factor, self.y * factor)
 
-    def __rmul__(self, factor: Number) -> Vec2:
+    def __rmul__(self, factor: Number) -> Vec2:  # type: ignore[override]
         return self * factor
 
     def __truediv__(self, factor: Number) -> Vec2:
@@ -74,16 +74,16 @@ class Size(NamedTuple):
     width: float = 0.0
     height: float = 0.0
 
-    def __add__(self, other: Size) -> Size:
+    def __add__(self, other: Size) -> Size:  # type: ignore[override]
         return Size(self.width + other.width, self.height + other.height)
 
     def __sub__(self, other: Size) -> Size:
         return Size(self.width - other.width, self.height - other.height)
 
-    def __mul__(self, factor: Number) -> Size:
+    def __mul__(self, factor: Number) -> Size:  # type: ignore[override]
         return Size(self.width * factor, self.height * factor)
 
-    def __rmul__(self, factor: Number) -> Size:
+    def __rmul__(self, factor: Number) -> Size:  # type: ignore[override]
         return self * factor
 
     def __truediv__(self, factor: Number) -> Size:

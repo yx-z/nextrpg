@@ -156,8 +156,10 @@ from nextrpg.widgets import (
     AddChildWidget,
     Button,
     ButtonSpec,
+    ClickHandler,
     GoTo,
     MenuOverlay,
+    OnClick,
     Panel,
     PanelScene,
     PanelSpec,
@@ -165,7 +167,9 @@ from nextrpg.widgets import (
     ReplaceWidget,
     ScrollDirection,
     Widget,
+    WidgetAction,
     WidgetLoader,
+    WidgetResult,
 )
 
 
@@ -315,6 +319,10 @@ __all__ = [
     # widgets
     "ScrollDirection",
     "ButtonSpec",
+    "OnClick",
+    "ClickHandler",
+    "WidgetAction",
+    "WidgetResult",
     "PanelSpec",
     "AddChildWidget",
     "ReplaceWidget",

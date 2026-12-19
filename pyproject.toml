@@ -3,8 +3,8 @@ name = "nextrpg"
 version = "0.2.0"
 description = "Build your next RPG (Role Playing Game)."
 authors = [{ name = "yx-z", email = "yx-z@outlook.com" }]
-# Python 3.12+ (PEP 695 generic syntax, `type` alias statements).
-requires-python = ">=3.12"
+# Python 3.14+ (latest typing/runtime features; no backward-compat target).
+requires-python = ">=3.14"
 readme = "README.md"
 
 dependencies = ["pyglet>=2.1", "pillow>=10", "pytmx"]
@@ -17,6 +17,21 @@ profile = "black"
 
 [tool.pylint]
 max-line-length = 80
+
+[tool.mypy]
+python_version = "3.14"
+ignore_missing_imports = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+
+[tool.pyright]
+pythonVersion = "3.14"
+typeCheckingMode = "basic"
+include = ["nextrpg", "example", "main.py"]
+exclude = ["**/__pycache__", ".venv", "build"]
+venvPath = "."
+venv = ".venv"
 
 [tool.ruff.lint.per-file-ignores]
 # __all__ is grouped by API layer (specs, runtime, story DSL, support).

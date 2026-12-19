@@ -19,12 +19,12 @@ callback taking ``(button, state)`` (or fewer arguments if unused), or None.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from nextrpg import gpu
 from nextrpg.color import Color
@@ -34,24 +34,12 @@ from nextrpg.engine import Scene, SceneFactory, World
 from nextrpg.geometry import Rect, Size, Vec2, clamp, ease_out
 from nextrpg.gpu import Surface
 from nextrpg.input import InputEvent, MouseDown, MouseMove, is_key
-from nextrpg.tmx import TiledImageLayer, load_tmx
+from nextrpg.tmx import TiledImageLayer, TiledObject, load_tmx
 
 
 class ScrollDirection(Enum):
     HORIZONTAL = auto()
     VERTICAL = auto()
-
-
-@dataclass(frozen=True, slots=True)
-class ButtonSpec:
-    """One button. ``on_click`` is an action value or a click callback."""
-
-    label: str
-    on_click: Any = None
-    size: Size | None = None
-
-    def with_label(self, label: str) -> ButtonSpec:
-        return replace(self, label=label)
 
 
 @dataclass(frozen=True)
@@ -100,6 +88,26 @@ class QuitGame:
 
 
 _ACTIONS = (AddChildWidget, ReplaceWidget, GoTo, QuitGame)
+
+type WidgetAction = AddChildWidget | ReplaceWidget | GoTo | QuitGame
+type WidgetResult = WidgetAction | None
+type ClickHandler = Callable[..., WidgetResult]
+type OnClick = WidgetResult | ClickHandler
+
+
+@dataclass(frozen=True, slots=True)
+class ButtonSpec:
+    """One button. ``on_click`` is an action value or a click callback."""
+
+    label: str
+    on_click: OnClick = None
+    size: Size | None = None
+
+    def with_label(self, label: str) -> ButtonSpec:
+        return replace(self, label=label)
+
+
+
 
 
 def _callback_args(handler: Callable[..., Any], button: Button, state: Any) -> tuple[Any, ...]:
@@ -161,6 +169,10 @@ def _layer_drawing(layer: TiledImageLayer, base_dir: Path) -> Drawing:
         hi_res = _hi_res_source(path)
         if hi_res is not None:
             image = layer.image
+            if image is None:
+                raise ValueError(
+                    f"Image layer {getattr(layer, 'name', '?')!r} has no image."
+                )
             width, height = image.size
             return Drawing(hi_res, logical_size=Size(width, height))
         if path.is_file():
@@ -194,7 +206,7 @@ class WidgetLoader:
         obj = self.object(name)
         return Rect(obj.x, obj.y, obj.width, obj.height)
 
-    def object(self, name: str) -> Any:
+    def object(self, name: str) -> TiledObject:
         for obj in self._objects():
             if getattr(obj, "name", None) == name:
                 return obj
@@ -221,9 +233,11 @@ class WidgetLoader:
             region=region,
         )
 
-    def _objects(self) -> Any:
-        for index in self._tmx.visible_object_groups:
-            yield from self._tmx.layers[index]
+    def _objects(self) -> Iterator[TiledObject]:
+        layers = cast(Sequence[Iterable[TiledObject]], self._tmx.layers)
+        indices = cast(Iterable[int], self._tmx.visible_object_groups)
+        for index in indices:
+            yield from layers[index]
 
 
 # ---------------------------------------------------------------------------
@@ -536,13 +550,11 @@ class Panel:
             )
         self._apply_result(result, button, world)
 
-    def _apply_result(self, result: Any, button: Button, world: World) -> None:
+    def _apply_result(self, result: WidgetResult, button: Button, world: World) -> None:
         match result:
             case None:
                 return
             case AddChildWidget(spec=spec):
-                if callable(spec) and not isinstance(spec, PanelSpec):
-                    spec = spec(button)
                 self._child = Panel(
                     self.loader,
                     spec,
@@ -626,6 +638,7 @@ class PanelScene(Scene):
         """
         loader = loader or WidgetLoader(tmx)
         panel = loader.panel(spec, style=style, is_root=True, animate=False)
+        backdrop: Drawing | None
         if isinstance(background, str):
             backdrop = loader.image_layer(background)
         else:
